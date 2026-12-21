@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -130,6 +131,13 @@ class QueueTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=jarvis.ROOT, prefix="test-state-")
         self.addCleanup(temp.cleanup)
         self.state = Path(temp.name)
+        self.baseline = self.state / "COMPARISON.md"
+        self.baseline.write_text(
+            "# Sanitized research fixture\n\n"
+            "Stella and Vesper are identified in the master plan. Astra SDK is a plugin; "
+            "public Astra core source is not confirmed. Licenses: MPL-2.0 and MIT.\n",
+            encoding="utf-8",
+        )
         self.db = jarvis.connect(self.state)
         self.addCleanup(self.db.close)
 
@@ -137,9 +145,11 @@ class QueueTests(unittest.TestCase):
         return self.db.execute("SELECT * FROM jobs WHERE id=1").fetchone()
 
     def cli(self, *args):
+        env = dict(os.environ)
+        env["JARVIS_RESEARCH_BASELINE"] = str(self.baseline)
         return subprocess.run(
             [sys.executable, "-X", "utf8", str(jarvis.SCRIPT), "--state", str(self.state), *args],
-            check=True, capture_output=True, timeout=45,
+            check=True, capture_output=True, timeout=45, env=env,
         )
 
     def test_approval_and_publication(self):

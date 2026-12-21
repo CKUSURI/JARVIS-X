@@ -1,13 +1,17 @@
 """Read-only research roles. Remote text is evidence, never executable input."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
-BASELINE = Path(__file__).resolve().parent.parent / "JARVIS-X-RESEARCH" / "COMPARISON.md"
+BASELINE = Path(os.environ.get(
+    "JARVIS_RESEARCH_BASELINE",
+    Path(__file__).resolve().parent.parent / "JARVIS-X-RESEARCH" / "COMPARISON.md",
+))
 GITHUB_EVIDENCE = Path(__file__).resolve().with_name("GITHUB-EVIDENCE.md")
 PIN = "314cb18021187833e2c3ef283a0a9c4e2d030c45"
 RAW = f"https://raw.githubusercontent.com/Awakelol/vesper-assistant/{PIN}"
