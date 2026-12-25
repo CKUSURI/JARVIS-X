@@ -20,18 +20,30 @@ MAX_PIXELS = 4_194_304
 TIMEOUT = 8
 
 
+def inbox_identity():
+    info = INBOX.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or INBOX.is_junction()
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError
+    return info
+
+
 def read_png(name):
     if not re.fullmatch(r"[\w][\w .-]{0,95}\.png", name, re.IGNORECASE) or PureWindowsPath(name).is_reserved():
         raise ValueError
     path = INBOX / name
-    if not stat.S_ISDIR(INBOX.lstat().st_mode) or INBOX.is_junction():
-        raise ValueError
+    folder = inbox_identity()
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError
+    # A matching file descriptor alone cannot detect a substituted parent.
+    if not os.path.samestat(folder, inbox_identity()):
+        raise ValueError
     with path.open("rb") as source:
-        if not os.path.samestat(info, os.fstat(source.fileno())):
+        opened = os.fstat(source.fileno())
+        if (not os.path.samestat(info, opened) or not os.path.samestat(opened, path.lstat())
+                or not os.path.samestat(folder, inbox_identity())):
             raise ValueError
         data = source.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES or not data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"):
