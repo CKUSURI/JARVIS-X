@@ -14,6 +14,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
 from PySide6.QtQuickControls2 import QQuickStyle
 from system_metrics import SystemMetrics
+from text_close import CloseSession, close_command
 from gemini_credentials import confirmation_status, renew_confirmation
 from hud_placement import intersection, place
 from voice_runtime import MODEL_UNAVAILABLE_EXIT, SPEECH_UNAVAILABLE_EXIT, silent_wav
@@ -133,6 +134,7 @@ class Dashboard(QObject):
     def __init__(self, database, local_text=False):
         super().__init__()
         self.database = database
+        self.close_session = CloseSession()
         self.local_text = local_text
         self.snapshot = ("Нет данных", 0, 0, "")
         self.voice_state = "Микрофон выключен"
@@ -543,6 +545,9 @@ class Dashboard(QObject):
         self.headset_required = "--g733" in args and "--play" in args
         self.text_turn = text
         self.voice_payload = text if text is not None else payload
+        if text is not None and close_command(text):
+            args = [*args, "--hud-context"]
+            self.voice_payload = self.close_session.context(text) + "\n" + text
         self.cancelled = False
         self.level = 0
         if not session_turn:
@@ -648,6 +653,8 @@ class Dashboard(QObject):
             self.start_voice(["--wav", str(fixture), "--local"])
 
     def stop_voice(self):
+        if self.busy and self.text_turn is not None:
+            self.close_session = CloseSession()
         was_listening = self.listening_session
         self.listening_session = False
         self.voice_stage = "idle"

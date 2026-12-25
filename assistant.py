@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from dialogue import Dialogue
 from folder_tools import ADDRESS, supervise_folder
 from app_tools import supervise_app
-from text_close import close_from_text
+from text_close import CloseSession, close_from_text
 from text_audio import audio_from_text
 from text_files import files_from_text, open_saved_folder_from_text, voice_file_from_text
 from text_plan import cancel_plan, inspect_plan, list_plans, recover_plan, resume_plan, run_plan
@@ -215,7 +215,7 @@ def system_info():
 
 
 def respond(text, history=None, primary=None, dialogue=None, *, text_control=False, voice_control=False,
-            cloud_history=None, progress=None, log_transcript=True, previous_reply=""):
+            cloud_history=None, progress=None, log_transcript=True, previous_reply="", close_context=None):
     text = text.strip()
     if not text or len(text) > 1500:
         raise ValueError("Введите от 1 до 1500 символов.")
@@ -237,7 +237,7 @@ def respond(text, history=None, primary=None, dialogue=None, *, text_control=Fal
         raise ValueError("Доступные команды: /help и /system.")
     tool_result = (
         (list_plans(text) or inspect_plan(text) or cancel_plan(text, progress) or recover_plan(text)
-         or resume_plan(text, progress) or run_plan(text, progress) or close_from_text(text)
+         or resume_plan(text, progress) or run_plan(text, progress) or close_from_text(text, close_context)
          or audio_from_text(text) or files_from_text(text))
         if text_control else None
     )
@@ -299,6 +299,7 @@ def respond(text, history=None, primary=None, dialogue=None, *, text_control=Fal
 
 def chat(primary=None, dialogue=None):
     history = []
+    close_session = CloseSession()
     interactive = sys.stdin.isatty()
     while True:
         try:
@@ -311,6 +312,7 @@ def chat(primary=None, dialogue=None):
             if text.strip().casefold() == "/reset":
                 if dialogue is not None:
                     dialogue.clear()
+                close_session = CloseSession()
                 history.clear()
                 print("Контекст очищен.", flush=True)
                 continue
@@ -333,7 +335,8 @@ def chat(primary=None, dialogue=None):
             if command == "/history" and not arguments:
                 print(json.dumps(history, ensure_ascii=False), flush=True)
                 continue
-            result = respond(text, history, primary, dialogue, text_control=True)
+            result = respond(text, history, primary, dialogue, text_control=True,
+                             close_context=close_session.context(text))
             if dialogue is not None and result["source"] in ("ollama", "gemini"):
                 if not dialogue.save(revision, history[-2]["content"], history[-1]["content"]):
                     print("История изменилась в другом сеансе. Ответ не сохранён.", file=sys.stderr)
@@ -366,10 +369,19 @@ def main():
     parser.add_argument("--remember", action="store_true", help="Сохранять диалог в локальный SQLite")
     parser.add_argument("--gemini", metavar="MODEL", help="Разрешить отправку текста и контекста в Gemini")
     parser.add_argument("--local", action="store_true", help="Использовать только локальную Ollama")
+    parser.add_argument("--hud-context", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.hud_context and not args.stdin:
+        parser.error("--hud-context требует --stdin.")
+    close_context = None
     if args.stdin:
         if args.text is not None or args.chat:
             parser.error("--stdin используется только для одного вопроса.")
+        if args.hud_context:
+            header = sys.stdin.readline(67)
+            if not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{32}\n", header):
+                parser.error("Недопустимый контекст HUD.")
+            close_context = header.rstrip()
         args.text = sys.stdin.read(1501)
         if len(args.text) > 1500:
             parser.error("Вопрос превышает лимит в 1500 символов.")
@@ -394,7 +406,8 @@ def main():
         def publish(event):
             print(json.dumps(event, ensure_ascii=False), flush=True)
 
-        publish(respond(args.text, primary=primary, text_control=True, progress=publish))
+        publish(respond(args.text, primary=primary, text_control=True, progress=publish,
+                        close_context=close_context))
     except (OSError, ValueError) as error:
         parser.exit(1, f"JARVIS X: {error}\n")
 
