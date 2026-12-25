@@ -5,6 +5,8 @@ import sqlite3
 
 class Dialogue:
     def __init__(self, path):
+        # Each operation reconnects, so anchor relative paths before the first open.
+        path = path.absolute()
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db:
