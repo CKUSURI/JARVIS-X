@@ -10,6 +10,55 @@ from text_plan import cancel_plan, inspect_plan, list_plans, recover_plan, resum
 
 
 class PlanTests(unittest.TestCase):
+    def test_final_state_write_failure_rolls_back_last_step(self):
+        def fail_final_update(event):
+            if event["step"] == 2 and event["status"] == "running":
+                with closing(sqlite3.connect(self.db)) as db:
+                    db.execute("""CREATE TRIGGER fail_finish BEFORE UPDATE OF status ON plans
+                                  WHEN NEW.status = 'ok'
+                                  BEGIN SELECT RAISE(ABORT, 'simulated failure'); END""")
+
+        with patch("app_tools.windows_app", return_value={"status": "ok"}) as launch:
+            result = run_plan("Открой калькулятор, затем открой блокнот", fail_final_update)
+            self.assertEqual(result["status"], "error")
+            history = inspect_plan("Покажи последний план")
+            self.assertEqual(history["plan_state"], "running")
+            self.assertEqual(history["step_statuses"], ["ok", "running"])
+            self.assertEqual(recover_plan("Восстанови последний план")["status"], "needs_review")
+            self.assertEqual(resume_plan("Продолжи план 1")["status"], "blocked")
+            self.assertEqual(launch.call_count, 2)
+
+    def test_final_progress_interruption_preserves_result_without_replay(self):
+        def interrupt(event):
+            if event["step"] == event["total"] and event["status"] != "running":
+                raise InterruptedError()
+
+        for last, expected in (("ok", "ok"), ("already_running", "ok"),
+                               ("missing", "partial"), ("blocked", "blocked")):
+            with self.subTest(last=last):
+                calls = []
+
+                def action(command, *, preview=False):
+                    if preview:
+                        status = "blocked" if last == "blocked" and command == "открой блокнот" else "ready"
+                    else:
+                        calls.append(command)
+                        status = last if command == "открой блокнот" else "ok"
+                    return {"action": "launch_app", "status": status, "answer": status}
+
+                with patch("text_plan.route", side_effect=action), patch("assistant.ollama_reply"), \
+                        self.assertRaises(InterruptedError):
+                    respond("открой калькулятор, затем открой блокнот", text_control=True, progress=interrupt)
+                history = inspect_plan("Покажи последний план")
+                self.assertEqual(history["step_statuses"], ["skipped" if last == "blocked" else "ok", last])
+                self.assertEqual(history["plan_state"], expected)
+                with patch("text_plan.route") as replay:
+                    restored = recover_plan("Восстанови последний план")
+                    self.assertEqual(restored["status"], "clarify")
+                    self.assertEqual(resume_plan(f"Продолжи план {restored['plan']}")["status"], "blocked")
+                    replay.assert_not_called()
+                self.assertEqual(calls, [] if last == "blocked" else ["открой калькулятор", "открой блокнот"])
+
     def test_private_voice_plan_persists_status_without_command_or_detail(self):
         with patch("app_tools.windows_app", return_value={"status": "ok", "name": "Тестовый заголовок"}), patch(
             "text_audio.volume_action", return_value=(32, False, True),
