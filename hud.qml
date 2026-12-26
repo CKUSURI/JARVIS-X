@@ -609,6 +609,16 @@ ApplicationWindow {
                                 color: "#61dced"
                                 font.pixelSize: 14
                             }
+                            Text {
+                                objectName: "audioMetrics"
+                                Layout.fillWidth: true
+                                text: dashboard.audioMetrics
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                visible: text.length > 0
+                                color: "#abc5d6"
+                                font.pixelSize: 14
+                            }
                             Text { text: "Последние команды"; color: "#a6bbc9"; font.pixelSize: 15 }
                             ListView {
                                 Layout.fillWidth: true

@@ -26,7 +26,7 @@ HUD / CLI
 
 ## Target hardware
 
-The target configuration is RTX 4060 8 GB, Ryzen 9 5950X, and 32 GB RAM. GPU speech inference is optional; the application can use CPU paths when configured. Model size and GPU memory use are deployment choices documented alongside each model setup.
+JARVIS-X targets Windows with compatible audio drivers for voice features. GPU speech inference is optional; the application can use CPU paths when configured. Model size and GPU memory use are deployment choices documented alongside each model setup.
 
 ## Data boundaries
 

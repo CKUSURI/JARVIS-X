@@ -178,3 +178,24 @@ class InputTests(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.object(audio_diagnostics, "emit"):
             self.assertEqual(audio_diagnostics.main(), 1)
         stream.close.assert_called_once()
+
+    def test_metrics_only_render_numbers_and_reset(self):
+        events = [
+            dict(event="listening"),
+            dict(event="capture_metrics", frames=24000, sample_rate=48000, peak=902),
+            dict(event="voice_window", captured_blocks=120, retained_blocks=5, timeout=True),
+            dict(event="whisper_input", frames=8000, sample_rate=16000, message="private"),
+        ]
+        stream = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+        with patch.object(self.model.voice, "readAllStandardOutput", return_value=stream):
+            self.model.read_voice()
+        self.assertEqual(self.model.audioMetrics,
+                         "PCM 500 мс, пик 902  ·  VAD оставил 5/120 блоков (лимит времени)  ·  Whisper 500 мс (16000 Гц)")
+        self.assertEqual(self.model.voice_state, "Слушаю")
+        self.assertFalse(self.model.hasRecording)
+        self.assertFalse(self.model.history)
+        self.model.apply_event({"event": "listening"})
+        self.model.apply_event({"event": "whisper_input", "frames": "private", "sample_rate": 0})
+        self.assertEqual(self.model.audioMetrics, "")
+        self.model.voice.start.assert_not_called()
+        self.sd.RawInputStream.assert_not_called()

@@ -151,6 +151,7 @@ class Dashboard(QObject):
         self.last_recording = b""
         self.keep_recording = False
         self.log_transcript = True
+        self.audio_metrics = {}
         self.timings = {}
         self.permission_text = "Разрешения микрофона не проверены"
         self.voice_history = []
@@ -600,6 +601,7 @@ class Dashboard(QObject):
         if self.busy or (self.listening_session and not session_turn):
             return False
         self.output_buffer = b""
+        self.audio_metrics.clear()
         self.capturing = "--microphone" in args or args[:1] == ["mic"]
         self.headset_required = "--g733" in args and "--play" in args
         self.text_turn = text
@@ -785,8 +787,36 @@ class Dashboard(QObject):
             except ValueError:
                 continue
 
+    @Property(str, notify=changed)
+    def audioMetrics(self):
+        return "  ·  ".join(self.audio_metrics.values())
+
+    def update_audio_metrics(self, event, message):
+        if event == "voice_window":
+            seen, kept = message.get("captured_blocks"), message.get("retained_blocks")
+            if type(seen) is int and type(kept) is int and 0 <= kept <= seen <= 120:
+                suffix = " (лимит времени)" if message.get("timeout") is True else ""
+                self.audio_metrics[event] = f"VAD оставил {kept}/{seen} блоков{suffix}"
+            return
+        frames, rate = message.get("frames"), message.get("sample_rate")
+        if not (type(frames) is int and type(rate) is int and 0 < rate <= 384000 and 0 <= frames <= rate * 300):
+            return
+        duration = round(frames * 1000 / rate)
+        if event == "whisper_input":
+            self.audio_metrics[event] = f"Whisper {duration} мс ({rate} Гц)"
+        else:
+            peak = message.get("peak")
+            if type(peak) is int and 0 <= peak <= 32768:
+                self.audio_metrics[event] = f"PCM {duration} мс, пик {peak}"
+
     def apply_event(self, message):
         event = message.get("event")
+        if event == "listening":
+            self.audio_metrics.clear()
+        if event in ("capture_metrics", "voice_window", "whisper_input"):
+            self.update_audio_metrics(event, message)
+            self.changed.emit()
+            return
         if event == "plan_progress":
             self.last_answer = f"Шаг {message['step']} из {message['total']} · {message['command']}\n{message['detail']}"
             self.changed.emit()
@@ -1345,6 +1375,12 @@ def main():
                 if (not window.property("expanded") or window.property("animationsEnabled")
                         or core.property("active") or metrics.timer.interval() != 5000):
                     return 1
+        if args.check_core:
+            model.apply_event({"event": "whisper_input", "frames": 8000, "sample_rate": 16000})
+            app.processEvents()
+            audio_label = window.findChild(QObject, "audioMetrics")
+            if audio_label is None or "Whisper 500 мс" not in audio_label.property("text"):
+                return 1
         timing_label = window.findChild(QObject, "timingStatus")
         diagnostic_ui = bool(window.findChild(QObject, "recognitionTest")
                              and window.findChild(QObject, "permissionStatus")
