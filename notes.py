@@ -4,6 +4,8 @@ from collections import Counter
 from contextlib import closing
 import json
 import math
+import os
+import stat
 from pathlib import Path
 import re
 import sqlite3
@@ -36,10 +38,32 @@ def checked(value, limit):
     return value.strip()
 
 
-def connect():
-    if DATABASE.parent.is_symlink() or DATABASE.parent.is_junction() or DATABASE.is_symlink():
+def storage_identity():
+    folder = DATABASE.parent.lstat()
+    if not stat.S_ISDIR(folder.st_mode) or DATABASE.parent.is_junction():
         raise ValueError
-    return sqlite3.connect(DATABASE)
+    try:
+        info = DATABASE.lstat()
+    except FileNotFoundError:
+        return folder, None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError
+    return folder, info
+
+
+def connect():
+    folder, before = storage_identity()
+    db = sqlite3.connect(DATABASE)
+    try:
+        current, after = storage_identity()
+        if (after is None or not os.path.samestat(folder, current)
+                or (before is not None and not os.path.samestat(before, after))):
+            raise ValueError
+        return db
+    except (OSError, ValueError):
+        db.close()
+        raise
 
 
 def add(text, source):

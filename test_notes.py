@@ -78,3 +78,31 @@ class NoteTests(unittest.TestCase):
         self.assertEqual(run("Блокнот", "find")["matches"][0]["untrusted_text"], body)
         self.assertEqual(run("", "forget", key), {"deleted": True})
         self.assertEqual(run("Блокнот", "find"), {"matches": []})
+
+    def test_reject_hard_link_to_another_database(self):
+        other = self.root / "other.db"
+        with patch.object(notes, "DATABASE", other):
+            key = notes.add("private", "manual")
+        self.path.hardlink_to(other)
+        for operation in (lambda: notes.search("private"), lambda: notes.add("new", "test"),
+                          lambda: notes.forget(key)):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                operation()
+        self.path.unlink()
+        with patch.object(notes, "DATABASE", other):
+            self.assertEqual(notes.search("private")[0]["id"], key)
+            self.assertEqual(notes.search("new"), [])
+
+    def test_recheck_links_after_open_before_sql(self):
+        notes.add("existing", "test")
+        alias = self.root / "alias.db"
+        connect = sqlite3.connect
+
+        def link_at_open(path):
+            alias.hardlink_to(path)
+            return connect(path)
+
+        with patch.object(sqlite3, "connect", link_at_open), self.assertRaises(ValueError):
+            notes.add("new", "test")
+        alias.unlink()
+        self.assertEqual(notes.search("new"), [])
