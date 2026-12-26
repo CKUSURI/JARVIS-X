@@ -119,6 +119,9 @@ def reindex():
     with closing(connect()) as db, db:
         generation, rows = snapshot(db)
         version = emb.signature()
+        # A note may have been forgotten while Ollama listed its models.
+        if snapshot(db) != (generation, rows):
+            raise ValueError
         vectors = emb.encode([body for _, body in rows], version)
         # Never hold a SQLite write lock during inference.
         db.execute("BEGIN IMMEDIATE")
@@ -138,7 +141,9 @@ def reindex():
 def ranked(db, query):
     generation, rows = snapshot(db)
     cached = db.execute("""SELECT note_id,version,vector,checksum FROM note_vectors
-                           WHERE length(CAST(vector AS BLOB)) <= 32768 LIMIT ?""",
+                           WHERE typeof(version)='text' AND length(CAST(version AS BLOB)) <= 128
+                           AND typeof(checksum)='text' AND length(CAST(checksum AS BLOB))=64
+                           AND typeof(vector)='text' AND length(CAST(vector AS BLOB)) <= 32768 LIMIT ?""",
                         (emb.LIMIT + 1,)).fetchall()
     if len(cached) != len(rows):
         raise ValueError
@@ -150,7 +155,7 @@ def ranked(db, query):
                 or emb.checksum(tag, key, bodies[key], data) != checksum):
             raise ValueError
         vectors[key] = emb.unit(json.loads(data))
-    if version != emb.signature():
+    if version != emb.signature() or db.execute("PRAGMA data_version").fetchone()[0] != generation:
         raise ValueError
     target, = emb.encode([query], version)
     db.row_factory = sqlite3.Row

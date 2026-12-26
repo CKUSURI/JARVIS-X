@@ -117,6 +117,37 @@ class IndexTests(unittest.TestCase):
         self.assertRaises(ValueError, notes.reindex)
         self.http.assert_not_called()
 
+    def test_forget_during_tag_lookup_prevents_stale_post(self):
+        def remove(path, payload):
+            if path == "/api/tags":
+                notes.forget(self.first)
+            return self.reply(path, payload)
+
+        self.http.side_effect = remove
+        self.assertRaises(ValueError, notes.reindex)
+        self.assertEqual(self.sent, [])
+
+    def test_change_during_search_preflight_skips_query(self):
+        notes.reindex()
+        self.sent.clear()
+
+        def change(path, payload):
+            if path == "/api/tags":
+                notes.add("новая", "manual")
+            return self.reply(path, payload)
+
+        self.http.side_effect = change
+        self.fallback()
+        self.assertEqual(self.sent, [])
+
+    def test_invalid_cached_version_never_contacts_backend(self):
+        notes.reindex()
+        self.http.reset_mock()
+        with closing(notes.connect()) as db, db:
+            db.execute("UPDATE note_vectors SET version=?", (b"broken",))
+        self.fallback()
+        self.http.assert_not_called()
+
 
 class LoopbackTests(unittest.TestCase):
     def setUp(self):
@@ -159,7 +190,9 @@ class LoopbackTests(unittest.TestCase):
 
     def test_no_redirect_size_and_timeout(self):
         self.server.mode = "redirect"
-        self.assertRaises(ValueError, emb.signature)
+        with patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:1",
+                                       "http_proxy": "http://127.0.0.1:1", "NO_PROXY": "", "no_proxy": ""}):
+            self.assertRaises(ValueError, emb.signature)
         self.assertEqual(self.calls, ["/api/tags"])
         self.server.mode = "large"
         with patch.object(emb, "MAX_REPLY", 100):
