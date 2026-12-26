@@ -22,6 +22,8 @@ class WgcTests(unittest.TestCase):
         self.session = self.pool.create_capture_session.return_value
         self.frame = self.pool.try_get_next_frame.return_value
         self.frame.content_size = self.item.size
+        self.item.remove_closed.return_value = None
+        self.frame.close.return_value = self.session.close.return_value = self.pool.close.return_value = None
         self.bridge.packed_bgra.return_value = bytes([0, 0, 0, 255, 255, 255, 255, 255])
         def create(*args, request):
             self.frame.request = request
@@ -135,3 +137,84 @@ class WgcTests(unittest.TestCase):
             self.bridge.packed_bgra.return_value = data
             self.assertRaises((ValueError, PermissionError), self.source.poll)
             self.assertIsNone(self.source.pool)
+
+    def test_pick_exception_and_unconfirmed_cancel(self):
+        self.bridge.pick.side_effect = OSError
+        self.bridge.cancel.return_value = False
+        self.assertRaises(OSError, self.source.pick, object())
+        self.bridge.cancel.assert_called_once()
+        self.assertTrue(self.source.disabled)
+        self.assertRaises(PermissionError, self.source.pick, object())
+
+    def test_deadline_during_support_or_pick(self):
+        def expire(*args):
+            self.source.deadline = 0
+            return True
+        self.bridge.is_supported.side_effect = expire
+        self.assertRaises(TimeoutError, self.source.pick, object())
+        self.bridge.pick.assert_not_called()
+        self.bridge.is_supported.side_effect = None
+        self.bridge.pick.side_effect = expire
+        self.assertRaises(TimeoutError, self.source.pick, object())
+        self.assertEqual(self.bridge.cancel.call_count, 2)
+
+    def test_inspection_error_releases_selection(self):
+        for operation in (lambda: self.source.current(self.target),
+                          lambda: self.source.capture_once(self.target, object())):
+            self.select()
+            self.bridge.inspect.side_effect = OSError
+            self.assertRaises(OSError, operation)
+            self.assertIsNone(self.source.request)
+            self.bridge.inspect.side_effect = None
+        self.assertEqual(self.item.remove_closed.call_count, 2)
+        self.bridge.create_free_threaded.assert_not_called()
+
+    def test_late_pool_never_creates_session(self):
+        self.select()
+        def late(*args, **kwargs):
+            self.source.deadline = 0
+            return self.pool
+        self.bridge.create_free_threaded.side_effect = late
+        self.assertRaises(TimeoutError, self.source.capture_once, self.target, object())
+        self.pool.create_capture_session.assert_not_called()
+        self.pool.close.assert_called_once()
+
+    def test_resize_before_copy(self):
+        self.select()
+        self.source.capture_once(self.target, object())
+        self.item.size = SimpleNamespace(width=1, height=2)
+        self.assertRaises(ValueError, self.source.poll)
+        self.bridge.packed_bgra.assert_not_called()
+        self.session.close.assert_called_once()
+
+    def test_resize_during_copy(self):
+        for obj, attr in ((self.item, "size"), (self.frame, "content_size")):
+            self.select()
+            self.source.capture_once(self.target, object())
+            def resize(*args):
+                setattr(obj, attr, SimpleNamespace(width=1, height=2))
+                return bytes([255] * 8)
+            self.bridge.packed_bgra.side_effect = resize
+            self.assertRaises(ValueError, self.source.poll)
+            setattr(obj, attr, SimpleNamespace(width=2, height=1))
+        self.assertEqual(self.frame.close.call_count, 2)
+
+    def test_unconfirmed_close_disables_source(self):
+        self.select()
+        self.source.capture_once(self.target, object())
+        self.session.close.return_value = False
+        self.assertRaises(RuntimeError, self.source.poll)
+        self.assertTrue(self.source.disabled)
+        self.pool.close.assert_called_once()
+        self.item.remove_closed.assert_called_once()
+
+    def test_capture_budget_includes_initial_inspection(self):
+        with patch("wgc_prototype.monotonic", return_value=10) as clock:
+            self.select()
+            def slow(hwnd):
+                clock.return_value = 13
+                return self.state
+            self.bridge.inspect.side_effect = slow
+            self.assertRaises(TimeoutError, self.source.capture_once, self.target, object())
+            self.bridge.create_free_threaded.assert_not_called()
+            self.item.remove_closed.assert_called_once()

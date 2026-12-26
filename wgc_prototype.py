@@ -1,6 +1,7 @@
 """Test-only WGC lifecycle. No native bindings, desktop enumeration or HUD registration."""
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import wraps
 from threading import Event
 from time import monotonic
 from typing import Protocol
@@ -52,6 +53,31 @@ def grayscale(data, width, height):
     return b"".join(bits[y * stride:y * stride + width] for y in range(height))
 
 
+def cancel_on_error(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self.cancel()
+            raise
+    return guarded
+
+
+def release(callback, *args):
+    # WinRT close and event removal are void. Reject unexpected status values.
+    if callback(*args) is not None:
+        raise RuntimeError
+
+
+def dimensions(size):
+    shape = size.width, size.height
+    if (any(type(n) is not int or not 1 <= n <= 4096 for n in shape)
+            or shape[0] * shape[1] > min(image_probe.MAX_BYTES, image_probe.MAX_PIXELS)):
+        raise ValueError
+    return shape
+
+
 class WgcPrototype(WindowSource):
     """One item per pick, one new pool per confirmed capture. Polled by OcrPanel."""
 
@@ -63,20 +89,29 @@ class WgcPrototype(WindowSource):
         self.request = self.target = self.item = self.pool = None
         self.resources = ExitStack()
         self.capture = ExitStack()
+        self.shape = None
         self.delivered = False
 
-    def check(self):
+    def check_time(self):
         if self.disabled or monotonic() >= self.deadline:
             raise TimeoutError
+
+    def check(self):
+        self.check_time()
         if self.target is not None:
             state = self.bridge.inspect(self.target.hwnd)
             if (not isinstance(state, WindowState) or state.identity != self.target
                     or state.visible is not True or state.minimized is not False
                     or state.protected is not False or state.isolated is not True or self.closed.is_set()):
                 raise PermissionError
-            if monotonic() >= self.deadline:
-                raise TimeoutError
+            self.check_time()
+            if self.shape is not None and dimensions(self.item.size) != self.shape:
+                raise ValueError
+            if self.closed.is_set():
+                raise PermissionError
+            self.check_time()
 
+    @cancel_on_error
     def pick(self, request):
         if self.disabled or self.request is not None or self.target is not None or request is None:
             raise PermissionError
@@ -84,46 +119,46 @@ class WgcPrototype(WindowSource):
         self.deadline = monotonic() + 30
         if self.bridge.is_supported() is not True:
             raise PermissionError
+        self.check_time()
         self.bridge.pick(request)
+        self.check_time()
 
+    @cancel_on_error
     def current(self, target):
         if target is None or target != self.target or self.item is None:
+            self.cancel()
             return None
         self.check()
         return self.target
 
+    @cancel_on_error
     def capture_once(self, target, request):
+        if self.request is None:
+            raise PermissionError
+        self.deadline = min(self.deadline, monotonic() + 3)
         if (request is None or request is self.request or self.pool is not None or self.delivered
                 or target is None or self.current(target) != target):
             raise PermissionError
         self.request = request
-        self.deadline = min(self.deadline, monotonic() + 3)
-        try:
-            size = self.item.size
-            self.shape = size.width, size.height
-            if (any(type(n) is not int or not 1 <= n <= 4096 for n in self.shape)
-                    or size.width * size.height > min(image_probe.MAX_BYTES, image_probe.MAX_PIXELS)):
-                raise ValueError
-            self.check()
-            self.pool = self.bridge.create_free_threaded(self.device, self.bgra8, 1, size, request=request)
-            self.capture.callback(self.pool.close)
-            session = self.pool.create_capture_session(self.item)
-            self.capture.callback(session.close)
-            self.check()
-            session.start_capture()
-            self.check()
-        except Exception:
-            self.cancel()
-            raise
+        size = self.item.size
+        self.shape = dimensions(size)
+        self.check()
+        self.pool = self.bridge.create_free_threaded(self.device, self.bgra8, 1, size, request=request)
+        self.capture.callback(release, self.pool.close)
+        self.check()
+        session = self.pool.create_capture_session(self.item)
+        self.capture.callback(release, session.close)
+        self.check()
+        session.start_capture()
+        self.check()
 
+    def check_frame(self, frame):
+        if frame.request is not self.request or dimensions(frame.content_size) != self.shape:
+            raise ValueError
+        self.check()
+
+    @cancel_on_error
     def poll(self):
-        try:
-            return self._poll()
-        except Exception:
-            self.cancel()
-            raise
-
-    def _poll(self):
         if self.request is None or self.delivered:
             return None
         self.check()
@@ -140,10 +175,11 @@ class WgcPrototype(WindowSource):
             self.closed = Event()
             self.check()
             self.item = self.bridge.create_for_window(target.hwnd)
+            self.check()
             # A late Closed notification can only invalidate its original selection.
             signal = self.closed
             cookie = self.item.add_closed(lambda *_: signal.set())
-            self.resources.callback(self.item.remove_closed, cookie)
+            self.resources.callback(release, self.item.remove_closed, cookie)
             self.check()
             self.deadline = monotonic() + 30
             return token, target
@@ -153,12 +189,14 @@ class WgcPrototype(WindowSource):
         if frame is None:
             self.check()
             return None
-        self.capture.callback(frame.close)
+        self.capture.callback(release, frame.close)
         self.check()
-        size = frame.content_size
-        if frame.request is not self.request or (size.width, size.height) != self.shape:
-            raise ValueError
-        data = self.bridge.packed_bgra(frame.surface, *self.shape)
+        self.check_frame(frame)
+        surface = frame.surface
+        self.check()
+        data = self.bridge.packed_bgra(surface, *self.shape)
+        self.check()
+        self.check_frame(frame)
         try:
             self.capture.close()
         except Exception:
@@ -175,6 +213,7 @@ class WgcPrototype(WindowSource):
         if self.request is None:
             return not self.disabled
         self.request = self.target = self.item = self.pool = None
+        self.shape = None
         self.delivered = False
         for cleanup in (self.capture.close, self.resources.close):
             try:

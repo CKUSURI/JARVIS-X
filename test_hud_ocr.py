@@ -355,6 +355,9 @@ class HudOcrTests(unittest.TestCase):
         pool = bridge.create_free_threaded.return_value
         frame = pool.try_get_next_frame.return_value
         frame.content_size = size
+        bridge.create_for_window.return_value.remove_closed.return_value = None
+        frame.close.return_value = pool.create_capture_session.return_value.close.return_value = None
+        pool.close.return_value = None
         def create(*args, request):
             frame.request = request
             return pool
