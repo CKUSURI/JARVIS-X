@@ -28,3 +28,6 @@ models/
 *.log
 coverage.xml
 htmlcov/
+
+/native/*.exe
+/native/*.obj
