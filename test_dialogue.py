@@ -1,3 +1,4 @@
+from contextlib import chdir
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,6 +7,35 @@ from dialogue import Dialogue
 
 
 class DialogueTests(unittest.TestCase):
+    def test_relative_path_stays_with_original_database_after_chdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "first", Path(directory) / "second"
+            first.mkdir()
+            second.mkdir()
+            name = Path("dialogue.sqlite3")
+            with chdir(first):
+                original = Dialogue(name)
+                self.assertTrue(original.save(0, "Первая запись", "А"))
+                revision, _ = original.snapshot()
+            other = Dialogue(second / name)
+            self.assertTrue(other.save(0, "Чужая запись", "Б"))
+            with chdir(second):
+                self.assertTrue(original.save(revision, "Вторая запись", "В"))
+                original.record_action("local_clock", "ok")
+                self.assertEqual(original.search("Чужая"), [])
+                reopened = Dialogue(first / name)
+                self.assertEqual(reopened.snapshot()[0], 2)
+                self.assertEqual(reopened.search("Вторая"), [{"question": "Вторая запись", "answer": "В"}])
+                original.clear()
+                self.assertFalse(original.save(revision, "Устаревшая", "Г"))
+            reopened = Dialogue(first / name)
+            self.assertEqual(reopened.snapshot(), (3, []))
+            self.assertEqual(reopened.actions()[0]["name"], "local_clock")
+            untouched = Dialogue(second / name)
+            self.assertEqual(untouched.snapshot()[0], 1)
+            self.assertEqual(untouched.search("запись"), [{"question": "Чужая запись", "answer": "Б"}])
+            self.assertEqual(untouched.actions(), [])
+
     def test_search_and_action_log_are_independent(self):
         with tempfile.TemporaryDirectory() as directory:
             db = Dialogue(Path(directory) / "dialogue.sqlite3")
