@@ -751,7 +751,7 @@ ApplicationWindow {
                         HudButton {
                             id: toggleOcr
                             objectName: "ocrToggle"
-                            text: checked ? "Скрыть OCR" : "Текст из PNG"
+                            text: checked ? "Скрыть OCR" : "Локальный OCR"
                             checkable: true
                             onToggled: if (!checked) {
                                 fileName.clear()
@@ -761,7 +761,7 @@ ApplicationWindow {
                         Text {
                             Layout.fillWidth: true
                             color: "#8edacc"
-                            text: "Локально · без захвата экрана"
+                            text: "PNG · без фонового захвата"
                             wrapMode: Text.WordWrap
                         }
                     }
@@ -803,6 +803,38 @@ ApplicationWindow {
                                     else
                                         dashboard.ocr.start(fileName.text, language.currentIndex === 1 ? "rus" : "eng")
                                 }
+                            }
+                        }
+                        Text {
+                            objectName: "windowIdentity"
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            color: "#abc5d6"
+                            text: !dashboard.ocr.windowAvailable ? "Изолированный захват окна недоступен."
+                                  : dashboard.ocr.windowLabel || "Выбор окна не запускает захват."
+                        }
+                        Flow {
+                            spacing: 6
+                            visible: dashboard.ocr.windowAvailable
+                            Layout.fillWidth: true
+                            HudButton {
+                                objectName: "pickWindow"
+                                text: "Выбрать окно"
+                                enabled: !dashboard.ocr.busy
+                                onClicked: dashboard.ocr.pickWindow()
+                            }
+                            HudButton {
+                                objectName: "readWindow"
+                                text: "1 кадр и OCR"
+                                enabled: !dashboard.ocr.busy && dashboard.ocr.windowLabel.length > 0
+                                onClicked: dashboard.ocr.readWindow(language.currentIndex === 1 ? "rus" : "eng")
+                            }
+                            HudButton {
+                                objectName: "cancelWindow"
+                                text: "Отмена"
+                                enabled: dashboard.ocr.busy || dashboard.ocr.windowLabel.length > 0
+                                onClicked: dashboard.ocr.clear()
                             }
                         }
                         Text {
