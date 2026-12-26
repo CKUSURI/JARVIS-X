@@ -1,5 +1,6 @@
 """Standalone metadata check. Run beside the locally built helper."""
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -9,7 +10,14 @@ def check(executable, args):
                              for s in args):
         return 2
     try:
-        result = subprocess.run([str(executable), *args], timeout=3, stdin=subprocess.DEVNULL,
+        if not executable.is_absolute() or executable.name != "wgc_metadata.exe":
+            return 3
+        info = executable.lstat()
+        if (not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return 3
+        result = subprocess.run([str(executable), *args], cwd=executable.parent,
+                                timeout=3, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return 3

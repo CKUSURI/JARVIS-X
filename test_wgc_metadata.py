@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,11 +12,27 @@ from native.probe import check
 
 class MetadataTests(unittest.TestCase):
     def test_timeout_and_invalid_input(self):
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("probe", 3)) as run:
-            self.assertEqual(check("probe", ["-1", "2", "3"]), 2)
+        with tempfile.TemporaryDirectory() as out, patch(
+            "subprocess.run", side_effect=subprocess.TimeoutExpired("probe", 3)
+        ) as run:
+            exe = Path(out) / "wgc_metadata.exe"
+            exe.touch()
+            self.assertEqual(check(exe, ["-1", "2", "3"]), 2)
             run.assert_not_called()
-            self.assertEqual(check("probe", ["1", "2", "3"]), 3)
+            self.assertEqual(check(exe, ["1", "2", "3"]), 3)
             self.assertEqual(run.call_args.kwargs["timeout"], 3)
+
+    def test_reject_redirected_helper(self):
+        with tempfile.TemporaryDirectory() as out, patch("subprocess.run") as run:
+            exe = Path(out) / "wgc_metadata.exe"
+            with patch.object(Path, "lstat") as info:
+                info.return_value.st_mode = stat.S_IFREG
+                info.return_value.st_file_attributes = stat.FILE_ATTRIBUTE_REPARSE_POINT
+                self.assertEqual(check(exe, ["1", "2", "3"]), 3)
+            if sys.platform != "win32":
+                exe.symlink_to(sys.executable)
+                self.assertEqual(check(exe, ["1", "2", "3"]), 3)
+            run.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "win32" and os.getenv("GITHUB_ACTIONS") == "true",
                          "Requires MSVC and Windows SDK on Windows CI")
