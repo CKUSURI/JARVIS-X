@@ -159,3 +159,19 @@ class HudOcrTests(unittest.TestCase):
                 self.assertFalse(running.isRunning())
             self.wait(lambda: not self.panel.busy)
             self.assertEqual(self.output.property("text"), "")
+
+    def test_stop_pressed_before_completion_cannot_restart_on_release(self):
+        self.select(0)
+        self.command.return_value = [sys.executable, "-I", "-c",
+                                     "import sys; sys.stdin.buffer.read(); print('done')"]
+        button = self.control("ocrRun")
+        self.panel.start(self.field.property("text"), "eng")
+        self.assertTrue(self.panel.busy)
+        self.assertTrue(QMetaObject.invokeMethod(button, "pressed"))
+        self.wait(lambda: not self.panel.busy)
+        self.assertEqual(self.panel.text, "done")
+        self.assertTrue(QMetaObject.invokeMethod(button, "released"))
+        self.assertTrue(QMetaObject.invokeMethod(button, "clicked"))
+        self.assertFalse(self.panel.busy)
+        self.assertEqual(self.panel.text, "")
+        self.command.assert_called_once()

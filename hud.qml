@@ -776,11 +776,13 @@ ApplicationWindow {
                             }
                             HudButton {
                                 objectName: "ocrRun"
+                                property bool stopOnPress: false
+                                onPressed: stopOnPress = dashboard.ocr.busy
                                 primary: true
                                 enabled: dashboard.ocr.busy || fileName.text.length > 0
                                 text: dashboard.ocr.busy ? "Стоп" : "Прочитать"
                                 onClicked: {
-                                    if (dashboard.ocr.busy)
+                                    if (stopOnPress || dashboard.ocr.busy)
                                         dashboard.ocr.clear()
                                     else
                                         dashboard.ocr.start(fileName.text, language.currentIndex === 1 ? "rus" : "eng")
