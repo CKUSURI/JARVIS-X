@@ -347,10 +347,12 @@ def execute_steps(db, plan, pending, checks, total, progress, *, step_route=None
     step_route = route if step_route is None else step_route
     commands = dict(pending)
 
-    def save(index, status, detail):
+    def save(index, status, detail, *, final_state=None):
         with db:
             db.execute("UPDATE steps SET status=?,detail=? WHERE plan=? AND number=?",
                        (status, "" if redact else detail, plan, index))
+            if final_state is not None:
+                db.execute("UPDATE plans SET status=? WHERE id=?", (final_state, plan))
         if progress:
             progress({"event": "plan_progress", "plan": plan, "step": index, "total": total,
                       "command": commands[index], "status": status, "detail": detail})
@@ -377,10 +379,8 @@ def execute_steps(db, plan, pending, checks, total, progress, *, step_route=None
                 result = step_route(step)
             status, detail = result["status"], result["answer"]
             stopped = status not in SUCCESS
-        save(index, status, detail)
+        state = "blocked" if rejected else "partial" if stopped else "ok"
+        save(index, status, detail, final_state=state if index == total else None)
         outcomes.append({"step": index, "status": status, "detail": detail})
-    state = "blocked" if rejected else "partial" if stopped else "ok"
-    with db:
-        db.execute("UPDATE plans SET status=? WHERE id=?", (state, plan))
     answer = "\n".join(f"{row['step']}. {row['detail']}" for row in outcomes)
     return {"source": "windows", "action": "text_plan", "status": state, "plan": plan, "steps": outcomes, "answer": answer}
