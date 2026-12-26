@@ -369,7 +369,11 @@ def main():
     parser.add_argument("--barge-in", action="store_true")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--volume", type=float, default=1.0)
+    parser.add_argument("--qwen-local", action="store_true",
+                        help="Локальный Qwen3-TTS с собственным или разрешённым образцом")
     args = parser.parse_args()
+    if args.qwen_local and (args.speed != 1 or args.stt_only or args.voice_commands):
+        parser.error("--qwen-local требует обычную скорость и режим ответа.")
     if args.voice_commands and (not args.wav or not args.local or args.play):
         parser.error("--voice-commands требует --wav и --local и работает без воспроизведения.")
     result = None
@@ -450,7 +454,11 @@ def main():
              timer_seconds=result.get("timer_seconds"))
         started = time.perf_counter()
         try:
-            wav = synthesize(result["answer"], args.speed)
+            if args.qwen_local:
+                from qwen_local import synthesize as qwen_synthesize
+                wav = qwen_synthesize(result["answer"])
+            else:
+                wav = synthesize(result["answer"], args.speed)
             with wave.open(BytesIO(wav), "rb") as source:
                 rate, frames = source.getframerate(), source.getnframes()
                 if source.getnchannels() != 1 or source.getsampwidth() != 2 or not frames:
@@ -462,7 +470,8 @@ def main():
             if not (args.microphone and args.play):
                 raise
             diagnostics["playback"] = "failed"
-            emit("speech_unavailable", message="Piper не озвучила ответ. Ответ доступен в HUD.")
+            engine = "Qwen3-TTS" if args.qwen_local else "Piper"
+            emit("speech_unavailable", message=f"{engine} не озвучила ответ. Ответ доступен в HUD.")
             return SPEECH_UNAVAILABLE_EXIT
         emit("latency", phase="tts", ms=round((time.perf_counter() - started) * 1000))
         if args.output:

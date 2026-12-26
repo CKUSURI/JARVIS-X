@@ -61,3 +61,5 @@ GitHub Actions runs these checks on Windows with Python 3.12.
 - [Roadmap](docs/ROADMAP.md)
 - [Security](docs/SECURITY.md)
 - [Development](docs/DEVELOPMENT.md)
+
+[Локальный голос Qwen3-TTS для CLI](docs/QWEN-LOCAL.ru.md)
