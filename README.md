@@ -14,7 +14,7 @@ This repository contains the existing Windows prototype. The code is organized a
 - `voice_runtime.py`, `voice_activity.py`, `voice_probe.py`, and `whisper_probe.py` contain speech input, routing, and diagnostics. Voice dependencies and model files are optional and installed separately.
 - `docs/` describes architecture, roadmap, development, and security practices.
 
-The target machine is Windows 11 with an RTX 4060 8 GB, Ryzen 9 5950X, and 32 GB RAM. CPU-only use is possible for the base assistant; local speech model speed depends on installed runtimes and weights.
+JARVIS-X targets Windows with compatible audio drivers for voice features. CPU-only use is possible for the base assistant; local speech model speed depends on installed runtimes and weights.
 
 ## Requirements
 
