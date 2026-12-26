@@ -6,7 +6,7 @@ import time
 import wave
 import winreg
 
-from voice_runtime import device_index, emit, play, read_pcm, synthesize
+from voice_runtime import device_index, emit, input_key, play, read_pcm, synthesize
 from voice_activity import rms
 
 
@@ -29,6 +29,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("mic", "speakers", "devices", "tts", "replay", "speak"))
     parser.add_argument("--device", type=int)
+    parser.add_argument("--input-key")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--volume", type=float, default=0.6)
     args = parser.parse_args()
@@ -44,11 +45,15 @@ def main():
                              for index, device in enumerate(devices) if device[f"max_{direction}_channels"]]
                 matches = [item for item in endpoints if item[2]] or endpoints
                 choices[direction] = [(name, index) for name, index, _ in matches]
-            emit("devices", **choices, permissions=microphone_permissions())
+            keys = [input_key(devices, apis, i) for _, i in choices["input"]]
+            emit("devices", **choices, input_keys=keys, permissions=microphone_permissions())
         elif args.mode == "mic":
+            if args.input_key is not None and args.device is None:
+                raise ValueError("Не указан индекс выбранного микрофона.")
             index = args.device if args.device is not None else device_index(sd, "input")
             emit("listening")
-            pcm, _, peak, name = read_pcm(sd, index, 3, lambda level: emit("level", peak=level))
+            pcm, _, peak, name = read_pcm(sd, index, 3, lambda level: emit("level", peak=level),
+                                          expected=args.input_key)
             level = round(rms(pcm), 1)
             if peak < 250:
                 emit("device_wait", device=name, peak=peak, rms=level,
