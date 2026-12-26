@@ -21,11 +21,19 @@ class LocalVoice(unittest.TestCase):
         with wave.open(str(self.ref), "wb") as f:
             f.setparams((1, 2, 24000, 0, "NONE", ""))
             f.writeframes(bytes(144000))
+        self.model = self.root / "model"
+        for folder, names in q.FILES.items():
+            directory = self.model / folder
+            directory.mkdir()
+            for name in names:
+                (directory / name).write_bytes(b"{}")
+        self.token = self.model / "speech_tokenizer" / "config.json"
+        self.token.write_text('{"model_type":"qwen3_tts_tokenizer_12hz"}')
         transcript = self.root / "ref.txt"
         transcript.write_text("Тест", encoding="utf-8")
-        (self.root / "config.json").write_text(json.dumps(dict(
+        (self.model / "config.json").write_text(json.dumps(dict(
             model_type="qwen3_tts", tts_model_type="base", tts_model_size="0b6")))
-        self.enterContext(patch.dict(os.environ, JARVIS_QWEN_MODEL=str(self.root),
+        self.enterContext(patch.dict(os.environ, JARVIS_QWEN_MODEL=str(self.model),
             JARVIS_QWEN_REFERENCE=str(self.ref), JARVIS_QWEN_TRANSCRIPT=str(transcript),
             JARVIS_QWEN_PYTHON=str(Path(sys.executable).resolve())))
         self.api = Mock()
@@ -56,7 +64,7 @@ class LocalVoice(unittest.TestCase):
                 self.assertEqual(runtime.main(), 0)
             piper.assert_called_once()
             self.assertEqual(len(q.pcm(dest.read_bytes(), 45)), 6)
-            self.load.assert_called_once_with(str(self.root), local_files_only=True,
+            self.load.assert_called_once_with(str(self.model), local_files_only=True,
                                               trust_remote_code=False, use_safetensors=True)
             self.assertEqual(self.generate.call_args.kwargs["ref_text"], "Тест")
             self.assertIsInstance(self.generate.call_args.kwargs["ref_audio"][0], np.ndarray)
@@ -82,3 +90,32 @@ class LocalVoice(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "время", q.synthesize, "x")
         with patch.dict(os.environ, JARVIS_QWEN_MODEL=""):
             self.assertRaisesRegex(ValueError, "локальную", q.synthesize, "x")
+
+    def test_missing_tokenizer(self):
+        self.token.unlink()
+        self.assertRaises(ValueError, q.render, "x")
+        self.load.assert_not_called()
+
+    def test_odd_pcm(self):
+        data = bytearray(self.ref.read_bytes())
+        data[40:44] = (143999).to_bytes(4, "little")
+        self.assertRaises(ValueError, q.pcm, bytes(data), 12)
+
+    def test_nested_redirect(self):
+        original = Path.lstat
+        def redirected(path):
+            if path == self.token:
+                return Mock(st_file_attributes=1024)
+            return original(path)
+        with patch.object(Path, "lstat", redirected):
+            self.assertRaises(ValueError, q.render, "x")
+        if os.name != "nt":
+            self.token.unlink()
+            self.token.symlink_to(self.ref)
+            self.assertRaises(ValueError, q.render, "x")
+        self.load.assert_not_called()
+
+    def test_unexpected_adapter(self):
+        (self.model / "adapter_config.json").write_text("{}")
+        self.assertRaises(ValueError, q.render, "x")
+        self.load.assert_not_called()

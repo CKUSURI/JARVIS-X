@@ -30,6 +30,37 @@ def local(name):
     return path
 
 
+# Runtime files in the official unsharded 12 Hz Base 0.6B snapshot.
+FILES = {
+    "": {"config.json", "generation_config.json", "merges.txt", "model.safetensors",
+         "preprocessor_config.json", "tokenizer_config.json", "vocab.json"},
+    "speech_tokenizer": {"config.json", "configuration.json", "model.safetensors",
+                         "preprocessor_config.json"},
+}
+
+
+def check_snapshot(root):
+    for folder, required in FILES.items():
+        directory = root / folder
+        allowed = required | ({"speech_tokenizer", "README.md", ".gitattributes"} if not folder else set())
+        found = set()
+        for path in directory.iterdir():
+            info = path.lstat()
+            if path.name not in allowed or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError
+            if path.name == "speech_tokenizer":
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ValueError
+            elif not stat.S_ISREG(info.st_mode) or not info.st_size:
+                raise ValueError
+            found.add(path.name)
+        if not required <= found or (not folder and "speech_tokenizer" not in found):
+            raise ValueError
+    tokenizer = json.loads(read(root / "speech_tokenizer" / "config.json", 256 * 1024))
+    if tokenizer.get("model_type") != "qwen3_tts_tokenizer_12hz":
+        raise ValueError
+
+
 def read(path, limit):
     if not path.is_file() or path.is_symlink():
         raise ValueError
@@ -59,6 +90,7 @@ def render(text):
     if not text.strip() or len(text) > 400:
         raise ValueError
     model = local("MODEL")
+    check_snapshot(model)
     cfg = json.loads(read(model / "config.json", 256 * 1024))
     if (cfg["model_type"], cfg["tts_model_type"], cfg["tts_model_size"]) != ("qwen3_tts", "base", "0b6"):
         raise ValueError
@@ -92,6 +124,8 @@ def synthesize(text):
         if not text.strip() or len(text) > 400:
             raise ValueError
         python = local("PYTHON")
+        if not python.is_file() or (os.name == "nt" and python.suffix.lower() != ".exe"):
+            raise ValueError
         result = subprocess.run([str(python), "-I", "-B", str(Path(__file__).resolve())],
                                 input=text.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=120, env={**os.environ, **OFFLINE})
