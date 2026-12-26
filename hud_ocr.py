@@ -1,23 +1,26 @@
-"""Isolated, read-only HUD view of a manually selected test PNG."""
+"""Isolated, read-only HUD view of one explicit image."""
 import struct
 from time import monotonic
 
-from PySide6.QtCore import QObject, Property, QProcess, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QThread, QTimer, Signal, Slot
 
 import image_probe
+from window_ocr import Frame, Target, WindowSource
 
 
 class OcrJob(QThread):
-    def __init__(self, parent, name, language):
+    def __init__(self, parent, name, language, raster=None):
         super().__init__(parent)
         self.name = name
+        self.raster = raster
         self.language = language
         self.result = {"status": "unavailable"}
 
     def run(self):
         try:
             command = image_probe.ocr_command(self.language)
-            raster = image_probe.read_png(self.name)
+            raster = image_probe.read_png(self.name) if self.raster is None else self.raster
+            self.raster = None
         except (OSError, ValueError, struct.error):
             self.result = {"status": "invalid_input"}
             return
@@ -52,8 +55,14 @@ class OcrJob(QThread):
 class OcrPanel(QObject):
     changed = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, source: WindowSource | None = None):
         super().__init__(parent)
+        self.source = source
+        self.target = None
+        self.pending = None
+        self.request = None
+        self.timer = QTimer(self, interval=25)
+        self.timer.timeout.connect(self.poll_window)
         self.job = None
         self.message = ""
         self.output = ""
@@ -61,7 +70,112 @@ class OcrPanel(QObject):
 
     @Property(bool, notify=changed)
     def busy(self):
-        return self.job is not None
+        return self.job is not None or self.pending is not None
+
+    @Property(bool, notify=changed)
+    def windowAvailable(self):
+        return self.source is not None
+
+    @Property(str, notify=changed)
+    def windowLabel(self):
+        return self.target.label() if self.target else ""
+
+    def check_request(self, request):
+        if request is not self.request or monotonic() >= self.deadline:
+            raise TimeoutError
+
+    @Slot()
+    def pickWindow(self):
+        if self.busy or self.source is None:
+            return
+        self.clear()
+        if self.source is None:
+            return
+        self.pending = "pick"
+        self.deadline = monotonic() + 30
+        try:
+            self.request = request = object()
+            self.check_request(request)
+            self.source.pick(request)
+            self.check_request(request)
+        except Exception:
+            self.refuse()
+            return
+        self.message = "Выберите одно окно."
+        self.timer.start()
+        self.changed.emit()
+
+    @Slot(str)
+    def readWindow(self, language):
+        if self.busy or self.target is None or language not in ("eng", "rus"):
+            return
+        if monotonic() >= self.deadline:
+            self.refuse()
+            return
+        self.pending = "capture"
+        self.language = language
+        self.deadline = min(self.deadline, monotonic() + 3)
+        self.request = request = object()
+        try:
+            self.check_request(request)
+            if self.source.current(self.target) != self.target:
+                raise ValueError
+            self.check_request(request)
+            self.source.capture_once(self.target, request)
+            self.check_request(request)
+        except Exception:
+            self.refuse()
+            return
+        self.message = "Получение одного кадра…"
+        self.timer.start()
+        self.changed.emit()
+
+    def refuse(self):
+        self.clear()
+        self.message = "Окно недоступно, изменилось или истекло время. Выберите заново."
+        self.changed.emit()
+
+    def poll_window(self):
+        if not self.pending:
+            if self.target and monotonic() >= self.deadline:
+                self.refuse()
+            return
+        try:
+            request = self.request
+            self.check_request(request)
+            reply = self.source.poll()
+            self.check_request(request)
+            if reply is None:
+                return
+            token, result = reply
+            if token is not request:
+                raise ValueError
+            self.timer.stop()
+            if self.pending == "pick":
+                if not isinstance(result, Target):
+                    raise ValueError
+                result.label()
+                self.target = result
+                self.deadline = monotonic() + 30
+                self.pending = self.request = None
+                self.timer.start()
+                self.message = "Проверьте окно перед разовым захватом."
+                self.changed.emit()
+                return
+            if not isinstance(result, Frame) or self.source.current(self.target) != self.target:
+                raise ValueError
+            self.check_request(request)
+            raster = result.raster(self.target)
+            self.check_request(request)
+            self.pending = self.target = None
+            if not self.release_source():
+                raise ValueError
+            self.check_request(request)
+        except Exception:
+            self.refuse()
+            return
+        self.pending = self.target = self.request = None
+        self.launch(None, self.language, raster)
 
     @Property(str, notify=changed)
     def status(self):
@@ -75,16 +189,36 @@ class OcrPanel(QObject):
     def start(self, name, language):
         if self.busy:
             return
+        self.clear()
+        self.launch(name, language)
+
+    def launch(self, name, language, raster=None):
         self.cancelled = False
         self.output = ""
         self.message = "Распознавание…"
-        self.job = OcrJob(self, name, language)
+        self.job = OcrJob(self, name, language, raster)
         self.job.finished.connect(self.finish)
         self.job.start()
         self.changed.emit()
 
+    def release_source(self):
+        source, self.source = self.source, None
+        try:
+            if source.cancel() is True:
+                self.source = source
+                return True
+        except Exception:
+            pass
+        return False
+
     @Slot()
     def clear(self):
+        self.timer.stop()
+        self.request = None
+        if self.pending or self.target:
+            self.pending = self.target = None
+            if self.source is not None:
+                self.release_source()
         if self.job:
             self.cancelled = True
             self.job.requestInterruption()
@@ -111,5 +245,6 @@ class OcrPanel(QObject):
 
     def shutdown(self):
         self.clear()
+        self.source = None
         if self.job:
             self.job.wait()
