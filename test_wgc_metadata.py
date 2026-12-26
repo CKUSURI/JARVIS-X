@@ -42,7 +42,15 @@ class MetadataTests(unittest.TestCase):
             subprocess.run(["cmd.exe", "/d", "/c", "native\\build.cmd", "lab-test"],
                            cwd=root, check=True, timeout=120,
                            env={**os.environ, "WGC_BUILD_DIR": out})
-            subprocess.run([str(Path(out) / "wgc_one.exe")], check=True, timeout=3)
+            # The sibling is outside the watchdog job and must survive teardown.
+            with subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                                  stdin=subprocess.PIPE) as sibling:
+                try:
+                    subprocess.run([str(Path(out) / "wgc_one.exe")], check=True, timeout=12)
+                    self.assertIsNone(sibling.poll())
+                finally:
+                    sibling.stdin.close()
+                    sibling.wait(timeout=5)
             exe = Path(out) / "wgc_metadata.exe"
             for args in (["0", "1", "1"], ["1", "4294967296", "1"],
                          ["1", "1", "18446744073709551616"]):

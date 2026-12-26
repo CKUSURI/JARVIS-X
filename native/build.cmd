@@ -8,5 +8,5 @@ if defined WGC_BUILD_DIR cd /d "%WGC_BUILD_DIR%" || exit /b 1
 cl.exe /nologo /std:c++20 /EHsc /permissive- /W4 "%~dp0wgc_metadata.cpp" /link windowsapp.lib user32.lib dwmapi.lib
 if errorlevel 1 exit /b 1
 if /i not "%~1"=="lab-test" exit /b 0
-cl.exe /nologo /std:c++20 /EHsc /permissive- /W4 "%~dp0wgc_one.cpp" /link windowsapp.lib user32.lib dwmapi.lib d3d11.lib
+cl.exe /nologo /std:c++20 /EHsc /permissive- /W4 "%~dp0wgc_one.cpp" "%~dp0watchdog.cpp" /link windowsapp.lib user32.lib dwmapi.lib d3d11.lib
 exit /b %errorlevel%
