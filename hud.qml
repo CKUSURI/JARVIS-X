@@ -719,6 +719,100 @@ ApplicationWindow {
                 }
             }
             Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: vision.implicitHeight + 24
+                radius: 16
+                color: "#0e1c28"
+                border.color: "#203947"
+                ColumnLayout {
+                    id: vision
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 6
+                    RowLayout {
+                        HudButton {
+                            id: toggleOcr
+                            objectName: "ocrToggle"
+                            text: checked ? "Скрыть OCR" : "Текст из PNG"
+                            checkable: true
+                            onToggled: if (!checked) {
+                                fileName.clear()
+                                dashboard.ocr.clear()
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            color: "#8edacc"
+                            text: "Локально · без захвата экрана"
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    ColumnLayout {
+                        visible: toggleOcr.checked
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            color: "#abc5d6"
+                            text: "Введите имя PNG из папки test-state-vision. Только тестовые изображения до 4 МиБ."
+                            wrapMode: Text.WordWrap
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TextField {
+                                id: fileName
+                                objectName: "ocrFile"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                placeholderText: "demo.png"
+                                onTextChanged: dashboard.ocr.clear()
+                            }
+                            ComboBox {
+                                id: language
+                                objectName: "ocrLanguage"
+                                model: ["ENG", "RUS"]
+                                onCurrentIndexChanged: dashboard.ocr.clear()
+                            }
+                            HudButton {
+                                objectName: "ocrRun"
+                                property bool stopOnPress: false
+                                onPressed: stopOnPress = dashboard.ocr.busy
+                                primary: true
+                                enabled: dashboard.ocr.busy || fileName.text.length > 0
+                                text: dashboard.ocr.busy ? "Стоп" : "Прочитать"
+                                onClicked: {
+                                    if (stopOnPress || dashboard.ocr.busy)
+                                        dashboard.ocr.clear()
+                                    else
+                                        dashboard.ocr.start(fileName.text, language.currentIndex === 1 ? "rus" : "eng")
+                                }
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            color: "#abc5d6"
+                            wrapMode: Text.WordWrap
+                            text: "Недоверенный текст · " + (dashboard.ocr.status || "Проверьте результат вручную.")
+                        }
+                        ScrollView {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 140
+                            visible: dashboard.ocr.text.length > 0
+                            clip: true
+                            TextArea {
+                                objectName: "ocrResult"
+                                readOnly: true
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.Wrap
+                                color: "#e0f6ff"
+                                text: dashboard.ocr.text
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
                 visible: hudWindow.expanded
                 Layout.fillWidth: true
                 implicitHeight: agentSummary.implicitHeight + 24

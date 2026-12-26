@@ -87,6 +87,17 @@ def read_png(name):
     return f"P5\n{width} {height}\n255\n".encode("ascii") + rows
 
 
+def ocr_command(language):
+    if language not in ("eng", "rus"):
+        raise ValueError
+    return [str(ENGINE), "stdin", "stdout", "-l", language, "--psm", "6"]
+
+
+def ocr_result(output):
+    text = output.decode("utf-8", errors="replace").strip()
+    return {"status": "ok" if text else "empty", "untrusted_text": text[:4096], "truncated": len(text) > 4096}
+
+
 def inspect_image(name, language="eng"):
     if language not in ("eng", "rus"):
         return {"status": "invalid_input"}
@@ -96,7 +107,7 @@ def inspect_image(name, language="eng"):
         return {"status": "invalid_input"}
     try:
         result = subprocess.run(
-            [str(ENGINE), "stdin", "stdout", "-l", language, "--psm", "6"],
+            ocr_command(language),
             input=raster, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TIMEOUT,
         )
     except subprocess.TimeoutExpired:
@@ -105,8 +116,7 @@ def inspect_image(name, language="eng"):
         return {"status": "unavailable"}
     if result.returncode:
         return {"status": "unavailable"}
-    text = result.stdout.decode("utf-8", errors="replace").strip()
-    return {"status": "ok" if text else "empty", "untrusted_text": text[:4096], "truncated": len(text) > 4096}
+    return ocr_result(result.stdout)
 
 
 def main():

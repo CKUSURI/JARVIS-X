@@ -14,6 +14,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
 from PySide6.QtQuickControls2 import QQuickStyle
 from system_metrics import SystemMetrics
+from hud_ocr import OcrPanel
 from text_close import CloseSession, close_command
 from gemini_credentials import confirmation_status, renew_confirmation
 from hud_placement import intersection, place
@@ -134,6 +135,7 @@ class Dashboard(QObject):
     def __init__(self, database, local_text=False):
         super().__init__()
         self.database = database
+        self._ocr = OcrPanel(self)
         self.close_session = CloseSession()
         self.local_text = local_text
         self.snapshot = ("Нет данных", 0, 0, "")
@@ -672,7 +674,12 @@ class Dashboard(QObject):
             self.voice_state = "Микрофон выключен"
             self.changed.emit()
 
+    @Property(QObject, constant=True)
+    def ocr(self):
+        return self._ocr
+
     def shutdown(self):
+        self._ocr.shutdown()
         self.stop_voice()
         for process in (self.voice, self.scan):
             if process.state() != QProcess.NotRunning:
@@ -843,9 +850,9 @@ def main():
         instance_lock.setStaleLockTime(0)
         if not instance_lock.tryLock(0):
             return 0
+    engine = QQmlApplicationEngine()
     model = Dashboard(args.db.resolve(), local_text=testing)
     metrics = SystemMetrics(app)
-    engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("dashboard", model)
     engine.rootContext().setContextProperty("systemMetrics", metrics)
     engine.load(QUrl.fromLocalFile(str(ROOT / "hud.qml")))
