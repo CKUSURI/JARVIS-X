@@ -25,13 +25,28 @@ bool bounded(Size s) {
 bool matches(D3D11_TEXTURE2D_DESC const& d, Size s) {
     return bounded(s) && d.Width == UINT(s.Width) && d.Height == UINT(s.Height) &&
            d.Format == DXGI_FORMAT_B8G8R8A8_UNORM && d.ArraySize == 1 &&
-           d.MipLevels == 1 && d.SampleDesc.Count == 1;
+           d.MipLevels == 1 && d.SampleDesc.Count == 1 &&
+           !(d.MiscFlags & (D3D11_RESOURCE_MISC_HW_PROTECTED |
+                            D3D11_RESOURCE_MISC_RESTRICTED_CONTENT |
+                            D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE |
+                            D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER));
 }
 
-bool opaque(D3D11_MAPPED_SUBRESOURCE const& m, Size s) {
+template<class Check, class Read, class Release>
+bool checkedRead(Check allowed, Read read, Release release) {
+    struct Guard {
+        Release& cleanup;
+        ~Guard() { cleanup(); }
+    } guard{release};
+    return allowed() && read();
+}
+
+template<class Active>
+bool opaque(D3D11_MAPPED_SUBRESOURCE const& m, Size s, Active active) {
     if (!bounded(s) || !m.pData || m.RowPitch < UINT(s.Width)*4 || m.RowPitch > 32768)
         return false;
     for (int y = 0; y < s.Height; ++y) {
+        if (!active()) return false;
         auto row = static_cast<const BYTE*>(m.pData) + y*m.RowPitch;
         for (int x = 0; x < s.Width; ++x)
             if (row[4*x+3] != 255) return false;
@@ -106,10 +121,17 @@ class Selection {
             winrt::check_hresult(dev->CreateTexture2D(&desc, nullptr, staging.put()));
             if (!valid(until)) return false;
             ctx->CopyResource(staging.get(), texture.get());
+            if (!valid(until)) return false;
             D3D11_MAPPED_SUBRESOURCE mapped{};
             winrt::check_hresult(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
-            bool ok = opaque(mapped, size);
-            ctx->Unmap(staging.get(), 0);
+            bool ok = checkedRead(
+                [&] { return frame.value.ContentSize() == size && valid(until); },
+                [&] {
+                    return opaque(mapped, size, [&] {
+                        return !ticket->cancelled && !*closed && Clock::now() < until;
+                    });
+                },
+                [&]() noexcept { ctx->Unmap(staging.get(), 0); });
             if (!ok || !valid(until) || frame.value.ContentSize() != size) return false;
             texture = nullptr;
             access = nullptr;
@@ -162,13 +184,34 @@ int main() {
     if (!matches(desc, {1,2}) || matches(desc, {2,1})) return 4;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     if (matches(desc, {1,2})) return 5;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    for (auto flag : {D3D11_RESOURCE_MISC_HW_PROTECTED, D3D11_RESOURCE_MISC_RESTRICTED_CONTENT,
+                      D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE,
+                      D3D11_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER}) {
+        desc.MiscFlags = flag;
+        if (matches(desc, {1,2})) return 9;
+    }
+    int reads = 0, releases = 0;
+    auto read = [&] { ++reads; return true; };
+    auto release = [&] { ++releases; };
+    if (checkedRead([&] { return !b.cancelled; }, read, release) || reads || releases != 1)
+        return 10;
+    try {
+        checkedRead([]() -> bool { throw 1; }, read, release);
+        return 11;
+    } catch (int) {
+        if (reads || releases != 2) return 12;
+    }
+    auto active = [] { return true; };
     BYTE pixels[16]{};
     pixels[3] = pixels[11] = 255;
     D3D11_MAPPED_SUBRESOURCE m{pixels, 8, 16};
-    if (!opaque(m, {1,2})) return 6;
+    if (!opaque(m, {1,2}, active)) return 6;
+    int rows = 0;
+    if (opaque(m, {1,2}, [&] { return ++rows < 2; }) || rows != 2) return 13;
     pixels[11] = 0;
-    if (opaque(m, {1,2})) return 7;
+    if (opaque(m, {1,2}, active)) return 7;
     m.RowPitch = 3;
-    if (opaque(m, {1,2})) return 8;
+    if (opaque(m, {1,2}, active)) return 8;
     return 0;
 }
