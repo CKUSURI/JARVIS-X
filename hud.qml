@@ -510,8 +510,9 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 ComboBox {
                                     Layout.fillWidth: true
-                                    enabled: !dashboard.busy
+                                    enabled: !dashboard.busy && !dashboard.listeningSession
                                     model: dashboard.inputs
+                                    displayText: currentIndex < 0 ? "Выберите микрофон" : currentText
                                     currentIndex: dashboard.inputSelection
                                     onActivated: function(index) { dashboard.selectInput(index) }
                                     Accessible.name: "Устройство ввода"
@@ -547,6 +548,11 @@ ApplicationWindow {
                                     enabled: !dashboard.busy
                                     onClicked: dashboard.testSpeakers()
                                 }
+                            }
+                            HudButton {
+                                visible: dashboard.inputSelection < 0
+                                text: "Обновить список микрофонов"
+                                onClicked: dashboard.discover_devices()
                             }
                             Text {
                                 Layout.fillWidth: true

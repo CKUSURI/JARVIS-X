@@ -1,7 +1,9 @@
 """One bounded Russian voice turn for CLI and HUD."""
 import argparse
 from array import array
+from contextlib import ExitStack
 import base64
+import hashlib
 from io import BytesIO
 import json
 import logging
@@ -83,10 +85,40 @@ def device_index(sd, direction, require_g733=False):
     return sd.default.device[0 if direction == "input" else 1]
 
 
-def read_pcm(sd, index, seconds, on_level=None, gate=None):
+def input_key(devices, apis, index):
+    """A conservative PortAudio fingerprint, not a persistent hardware ID."""
+    device = devices[index]
+    name = device["name"].strip().casefold()
+    api = apis[device["hostapi"]]["name"]
+    # Diagnostics exposes WASAPI inputs preferentially, otherwise all host APIs.
+    inputs = [d for d in devices if d["max_input_channels"]]
+    visible = [d for d in inputs if "WASAPI" in apis[d["hostapi"]]["name"]] or inputs
+    matches = [d for d in visible if d["name"].strip().casefold() == name]
+    # These aliases route to a changing system default, not a fixed input.
+    if name in {"автоматически", "default", "primary sound capture driver",
+                "microsoft sound mapper - input"}:
+        return None
+    if not name or not api or matches != [device]:
+        return None
+    fields = [index, device["name"], api, device["max_input_channels"], device["default_samplerate"]]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def verify_input(sd, index, expected):
+    try:
+        devices = list(sd.query_devices())
+        if (index is not None and 0 <= index < len(devices) and expected
+                and input_key(devices, sd.query_hostapis(), index) == expected):
+            return devices[index]
+    except Exception:
+        pass
+    raise ValueError("Микрофон изменился или недоступен. Выберите вход заново.")
+
+
+def read_pcm(sd, index, seconds, on_level=None, gate=None, *, expected=None):
     if index is None or index < 0:
         raise ValueError("Микрофон недоступен. Можно проверить готовый WAV.")
-    device = sd.query_devices(index, "input")
+    device = verify_input(sd, index, expected) if expected is not None else sd.query_devices(index, "input")
     rate = int(device["default_samplerate"])
     chunks = []
     peak = 0
@@ -100,7 +132,18 @@ def read_pcm(sd, index, seconds, on_level=None, gate=None):
                 packets.put((bytes(data), status.input_overflow))
 
             options["callback"] = receive
-    with sd.RawInputStream(device=index, samplerate=rate, channels=1, dtype="int16", **options) as stream:
+    opened = sd.RawInputStream(device=index, samplerate=rate, channels=1, dtype="int16", **options)
+    with ExitStack() as stack:
+        # RawInputStream opens inactive. __exit__ won't run if __enter__ fails.
+        try:
+            if expected is not None:
+                if opened.device != index:
+                    raise ValueError("Индекс микрофона изменился. Выберите вход заново.")
+                verify_input(sd, index, expected)
+            stream = stack.enter_context(opened)
+        except Exception:
+            opened.close()
+            raise
         rate = round(stream.samplerate)
         pending = bytearray()
         block_bytes = 2 * (rate // 10)
@@ -133,7 +176,7 @@ def read_pcm(sd, index, seconds, on_level=None, gate=None):
     return b"".join(chunks), rate, peak, device["name"]
 
 
-def capture(index=None, use_vad=False, keep_recording=False, seconds=5):
+def capture(index=None, use_vad=False, keep_recording=False, seconds=5, *, expected=None):
     import sounddevice as sd
 
     if index is None:
@@ -141,9 +184,9 @@ def capture(index=None, use_vad=False, keep_recording=False, seconds=5):
     emit("listening")
     gate = SpeechGate() if use_vad else None
     if gate:
-        pcm, rate, peak, _ = read_pcm(sd, index, 12, lambda level: emit("level", peak=level), gate)
+        pcm, rate, peak, _ = read_pcm(sd, index, 12, lambda level: emit("level", peak=level), gate, expected=expected)
     else:
-        pcm, rate, peak, _ = read_pcm(sd, index, seconds, lambda level: emit("level", peak=level))
+        pcm, rate, peak, _ = read_pcm(sd, index, seconds, lambda level: emit("level", peak=level), expected=expected)
     samples = array("h", pcm)
     if samples:
         rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
@@ -256,11 +299,12 @@ def play(pcm, rate, index=None, volume=1.0, *, report=None):
     return device["name"]
 
 
-def playback(pcm, rate, output_index, volume, input_index=None):
+def playback(pcm, rate, output_index, volume, input_index=None, *, expected=None):
     if input_index is None:
         return play(pcm, rate, output_index, volume), False
     import sounddevice as sd
 
+    guard = {} if expected is None else {"expected": expected}
     step = rate * 2 * 2  # two seconds of PCM16
     for offset in range(0, len(pcm), step):
         device = play(pcm[offset:offset + step], rate, output_index, volume)
@@ -268,7 +312,7 @@ def playback(pcm, rate, output_index, volume, input_index=None):
             return device, False
         # Never sample an open playback stream. Leave a guard gap for the headset buffer.
         time.sleep(0.20)
-        captured, sample_rate, _, _ = read_pcm(sd, input_index, 0.3)
+        captured, sample_rate, _, _ = read_pcm(sd, input_index, 0.3, **guard)
         frame_bytes = (sample_rate // 10) * 2
         if sum(rms(captured[i:i + frame_bytes]) >= 220 for i in range(0, len(captured), frame_bytes)) >= 2:
             return device, True
@@ -311,6 +355,7 @@ def main():
     parser.add_argument("--play", action="store_true")
     parser.add_argument("--input-device", type=int)
     parser.add_argument("--output-device", type=int)
+    parser.add_argument("--input-key")
     parser.add_argument("--input-name")
     parser.add_argument("--output-name")
     parser.add_argument("--local", action="store_true")
@@ -335,6 +380,8 @@ def main():
         if args.barge_in and not (args.g733 and args.microphone and args.play):
             raise ValueError("Прерывание доступно только в голосовом режиме Logitech G733.")
         history, cloud_history, previous_reply = context_from_stdin() if args.context_stdin else (None, None, "")
+        if args.input_key is not None and args.input_device is None:
+            raise ValueError("Не указан индекс выбранного микрофона.")
         if args.input_name or args.output_name:
             import sounddevice as sd
 
@@ -359,7 +406,8 @@ def main():
             if len(data) > LIMIT:
                 raise ValueError("WAV превышает лимит 6 МиБ.")
         else:
-            data = capture(args.input_device, use_vad=args.vad, keep_recording=args.keep_recording)
+            data = capture(args.input_device, use_vad=args.vad, keep_recording=args.keep_recording,
+                           expected=args.input_key)
         emit("recognizing")
         started = time.perf_counter()
         capture_end = started
@@ -424,7 +472,7 @@ def main():
             diagnostics["capture_to_playback_ms"] = round((time.perf_counter() - capture_end) * 1000)
             diagnostics["playback"] = "started"
             device, interrupted = playback(pcm, rate, args.output_device, args.volume,
-                                           args.input_device if args.barge_in else None)
+                                           args.input_device if args.barge_in else None, expected=args.input_key)
             diagnostics.update(output_device=device, playback="interrupted" if interrupted else "done")
             emit("played", device=device)
             if interrupted:

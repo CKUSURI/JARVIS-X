@@ -163,11 +163,16 @@ class Dashboard(QObject):
         self.input_devices = [("Автоматически", None)]
         self.output_index = 0
         self.input_index = 0
+        self.input_keys = [None]
+        self.closing = False
         self.headset_present = None
         self.headset_required = False
         self.device_status = "Проверка списка аудиоустройств"
         self.scan_pending = False
+        self.capturing = False
         self.scan = QProcess(self)
+        self.scan_timeout = QTimer(self, singleShot=True)
+        self.scan_timeout.timeout.connect(self.scan.kill)
         self.scan.finished.connect(self.read_devices)
         self.scan.errorOccurred.connect(self.scan_error)
         self.output_buffer = b""
@@ -445,24 +450,55 @@ class Dashboard(QObject):
 
     @Property(str, notify=changed)
     def deviceStatus(self):
+        if self.input_index < 0:
+            return "Микрофон недоступен или неоднозначен. Выберите вход заново и запустите вручную."
         return self.device_status
 
+    def invalidate_input(self):
+        self.input_index = -1
+        if self.listening_session or (self.busy and self.capturing):
+            self.stop_voice()
+        self.changed.emit()
+
+    def inputs_changed(self):
+        # A disconnect/reconnect can produce the same final list.
+        if self.input_index > 0:
+            self.invalidate_input()
+        self.input_devices = [("Автоматически", None)]
+        self.input_keys = [None]
+        self.changed.emit()
+        self.discover_devices()
+
+    @Slot()
     def discover_devices(self):
+        if self.closing:
+            return
         if self.scan.state() != QProcess.NotRunning:
             self.scan_pending = True
             return
+        self.scan_timeout.start(10000)
         self.scan.start(sys.executable, ["-B", "-X", "utf8", str(ROOT / "audio_diagnostics.py"), "devices"])
 
     def scan_error(self, _error):
+        self.scan_timeout.stop()
+        if self.input_index > 0:
+            self.invalidate_input()
+        self.input_devices = [("Автоматически", None)]
+        self.input_keys = [None]
         self.device_status = "Список аудиоустройств недоступен"
         self.changed.emit()
 
     def read_devices(self, code, _status):
+        self.scan_timeout.stop()
+        data = bytes(self.scan.readAllStandardOutput())
+        if self.closing:
+            return
         try:
             if code:
                 raise ValueError()
-            self.apply_devices(json.loads(bytes(self.scan.readAllStandardOutput())))
-        except (KeyError, ValueError):
+            if not self.scan_pending:
+                self.apply_devices(json.loads(data))
+        except (AttributeError, KeyError, TypeError, ValueError):
             self.scan_error(None)
         if self.scan_pending:
             self.scan_pending = False
@@ -477,15 +513,25 @@ class Dashboard(QObject):
         )
         previous = self.headset_present
         was_listening = (self.listening_session or self.busy) and self.headset_required
-        for direction in ("input", "output"):
-            previous_devices = getattr(self, f"{direction}_devices")
-            selection = previous_devices[getattr(self, f"{direction}_index")][0]
-            devices = [("Автоматически", None), *snapshot[direction]]
-            index = next((i for i, (name, _) in enumerate(devices) if name == selection), 0)
-            if (self.busy or self.listening_session) and self.text_turn is None and selection != "Автоматически" and index == 0:
-                self.stop_voice()
-            setattr(self, f"{direction}_devices", devices)
-            setattr(self, f"{direction}_index", index)
+        keys = snapshot["input_keys"]
+        if not isinstance(keys, list) or len(keys) != len(snapshot["input"]):
+            raise ValueError
+        inputs = [("Автоматически", None), *snapshot["input"]]
+        if self.input_index > 0:
+            key = self.input_keys[self.input_index]
+            if keys.count(key) != 1:
+                self.invalidate_input()
+            else:
+                self.input_index = keys.index(key) + 1
+        self.input_devices = inputs
+        self.input_keys = [None, *keys]
+
+        selection = self.output_devices[self.output_index][0]
+        self.output_devices = [("Автоматически", None), *snapshot["output"]]
+        index = next((i for i, (name, _) in enumerate(self.output_devices) if name == selection), 0)
+        if (self.busy or self.listening_session) and self.text_turn is None and self.output_index and not index:
+            self.stop_voice()
+        self.output_index = index
         has_input, has_output = (any("g733" in name.casefold() for name, _ in snapshot[direction])
                                  for direction in ("input", "output"))
         self.headset_present = has_input and has_output
@@ -510,14 +556,24 @@ class Dashboard(QObject):
 
     @Slot(int)
     def selectInput(self, index):
+        if self.busy or self.listening_session:
+            return
         if 0 <= index < len(self.input_devices):
+            if index and not self.input_keys[index]:
+                self.invalidate_input()
+                return
             self.input_index = index
             self.changed.emit()
 
     def selected_device(self, direction, flag, *, include_name=False):
+        if direction == "input" and self.input_index < 0:
+            raise ValueError(self.deviceStatus)
         name, index = getattr(self, f"{direction}_devices")[getattr(self, f"{direction}_index")]
         if index is None:
             return []
+        if direction == "input":
+            return [flag, str(index), "--input-key", self.input_keys[self.input_index],
+                    *(["--input-name", name] if include_name else [])]
         return [flag, str(index), *([f"--{direction}-name", name] if include_name else [])]
 
     def refresh(self):
@@ -544,6 +600,7 @@ class Dashboard(QObject):
         if self.busy or (self.listening_session and not session_turn):
             return False
         self.output_buffer = b""
+        self.capturing = "--microphone" in args or args[:1] == ["mic"]
         self.headset_required = "--g733" in args and "--play" in args
         self.text_turn = text
         self.voice_payload = text if text is not None else payload
@@ -578,6 +635,8 @@ class Dashboard(QObject):
     def toggleMicrophone(self):
         if self.busy or self.listening_session:
             self.stop_voice()
+        elif not self.input_ready():
+            return
         elif self.headset_present is False and not (self.input_index and self.output_index):
             self.voice_state = self.device_status
             self.discover_devices()
@@ -602,7 +661,7 @@ class Dashboard(QObject):
 
     @Slot()
     def speakOnce(self):
-        if self.busy or self.listening_session:
+        if self.busy or self.listening_session or not self.input_ready():
             return
         if self.headset_present is False and not (self.input_index and self.output_index):
             self.voice_state = self.device_status
@@ -611,7 +670,18 @@ class Dashboard(QObject):
             return
         self.start_audio_turn(continuous=False)
 
+    def input_ready(self):
+        if self.closing:
+            return False
+        if self.input_index < 0:
+            self.voice_state = self.deviceStatus
+            self.changed.emit()
+            return False
+        return True
+
     def start_audio_turn(self, *, continuous):
+        if not self.input_ready():
+            return False
         speed, volume, barge, cloud = self.voice_options
         input_name = self.input_devices[self.input_index][0] if self.input_index else ""
         output_name = self.output_devices[self.output_index][0] if self.output_index else ""
@@ -635,10 +705,14 @@ class Dashboard(QObject):
 
     @Slot()
     def testMicrophone(self):
-        self.start_voice(["mic", *self.selected_device("input", "--device")], "audio_diagnostics.py")
+        if self.input_ready():
+            self.start_voice(["mic", *self.selected_device("input", "--device")],
+                             "audio_diagnostics.py")
 
     @Slot()
     def testRecognition(self):
+        if not self.input_ready():
+            return
         self.start_voice(["--microphone", "--vad", "--stt-only", "--local",
                           *(["--g733"] if not self.input_index else []),
                           *(["--keep-recording"] if self.keep_recording else []),
@@ -679,8 +753,10 @@ class Dashboard(QObject):
         return self._ocr
 
     def shutdown(self):
-        self._ocr.shutdown()
+        self.closing = True
+        self.scan_timeout.stop()
         self.stop_voice()
+        self._ocr.shutdown()
         for process in (self.voice, self.scan):
             if process.state() != QProcess.NotRunning:
                 process.kill()
@@ -883,7 +959,7 @@ def main():
             from PySide6.QtMultimedia import QMediaDevices
 
             monitor = QMediaDevices(model)
-            monitor.audioInputsChanged.connect(model.discover_devices)
+            monitor.audioInputsChanged.connect(model.inputs_changed)
             monitor.audioOutputsChanged.connect(model.discover_devices)
         except ImportError:
             scan_timer = QTimer(model)
@@ -918,19 +994,20 @@ def main():
             return 1
         if roles_label is None or "Reviewer" not in roles_label.property("text"):
             return 1
-        model.apply_devices({"input": [], "output": []})
+        model.apply_devices({"input": [], "input_keys": [], "output": []})
         if "недоступен" not in model.deviceStatus or model.busy:
             return 1
-        model.apply_devices({"input": [("Logitech G733", 7)], "output": [("Выход G733", 9)]})
+        model.apply_devices({"input": [("Logitech G733", 7)], "input_keys": ["test"], "output": [("Выход G733", 9)]})
         model.selectInput(1)
         model.selectOutput(1)
-        if (model.selected_device("input", "--device") != ["--device", "7"]
+        if (model.selected_device("input", "--device") != ["--device", "7", "--input-key", "test"]
                 or model.selected_device("output", "--device") != ["--device", "9"]
                 or "Можно запустить" not in model.deviceStatus):
             return 1
-        model.apply_devices({"input": [], "output": []})
-        if model.inputSelection or model.outputSelection or model.busy:
+        model.apply_devices({"input": [], "input_keys": [], "output": []})
+        if model.inputSelection != -1 or model.outputSelection or model.busy:
             return 1
+        model.selectInput(0)
         if args.check_voice or args.check_text:
             loop = QEventLoop()
             model.voice.finished.connect(loop.quit)
@@ -1006,7 +1083,7 @@ def main():
                 return 1
             model.text_turn = None
 
-            model.apply_devices({"input": [("Logitech G733", 7)], "output": [("G733", 9)]})
+            model.apply_devices({"input": [("Logitech G733", 7)], "input_keys": ["test"], "output": [("G733", 9)]})
             with patch.object(model, "start_voice", return_value=True) as launch:
                 single = window.findChild(QObject, "speakOnceButton")
                 logging_toggle = window.findChild(QObject, "routeTranscriptLogging")
@@ -1071,13 +1148,13 @@ def main():
                     model.resume_timer.stop()
                 QMetaObject.invokeMethod(mic_button, "click")
                 model.headset_required = True
-                model.apply_devices({"input": [("Logitech G733", 7)], "output": []})
+                model.apply_devices({"input": [("Logitech G733", 7)], "input_keys": ["test"], "output": []})
                 if model.listeningSession or model.resume_timer.isActive():
                     return 1
                 if "выход" not in model.deviceStatus:
                     return 1
                 launch.reset_mock()
-                model.apply_devices({"input": [("Logitech G733", 8)], "output": [("G733", 10)]})
+                model.apply_devices({"input": [("Logitech G733", 8)], "input_keys": ["new"], "output": [("G733", 10)]})
                 if model.listeningSession or launch.called:
                     return 1
                 QMetaObject.invokeMethod(mic_button, "click")
@@ -1092,7 +1169,8 @@ def main():
                 model.voice_finished(0, None)
                 if model.listeningSession or model.resume_timer.isActive() or model.voice_history:
                     return 1
-                model.apply_devices({"input": [("Тестовый вход", 5)], "output": [("Тестовый выход", 6)]})
+                model.apply_devices({"input": [("Тестовый вход", 5)], "input_keys": ["manual"],
+                                     "output": [("Тестовый выход", 6)]})
                 model.selectInput(1)
                 model.selectOutput(1)
                 QMetaObject.invokeMethod(single, "click")
@@ -1103,7 +1181,7 @@ def main():
                 if recognition is None or not QMetaObject.invokeMethod(recognition, "click"):
                     return 1
                 recognition_args = launch.call_args.args[0]
-                if (not {"--stt-only", "--input-name", "Тестовый вход"} <= set(recognition_args)
+                if (not {"--stt-only", "--input-name", "Тестовый вход", "--input-key", "manual"} <= set(recognition_args)
                         or {"--g733", "--output-device"} & set(recognition_args)):
                     return 1
         if args.check_free_tier:
@@ -1130,7 +1208,7 @@ def main():
             if replay is None or replay.property("enabled") or model.hasRecording:
                 return 1
             model.setRecordingEnabled(True)
-            model.apply_devices({"input": [], "output": [("G733", 9)]})
+            model.apply_devices({"input": [], "input_keys": [], "output": [("G733", 9)]})
             model.selectOutput(1)
             model.apply_event(message)
             model.apply_event({"event": "recognized", "question": "Для чего нужен микрофон?"})
