@@ -60,6 +60,7 @@ class OcrPanel(QObject):
         self.source = source
         self.target = None
         self.pending = None
+        self.request = None
         self.timer = QTimer(self, interval=25)
         self.timer.timeout.connect(self.poll_window)
         self.job = None
@@ -79,6 +80,10 @@ class OcrPanel(QObject):
     def windowLabel(self):
         return self.target.label() if self.target else ""
 
+    def check_request(self, request):
+        if request is not self.request or monotonic() >= self.deadline:
+            raise TimeoutError
+
     @Slot()
     def pickWindow(self):
         if self.busy or self.source is None:
@@ -89,7 +94,10 @@ class OcrPanel(QObject):
         self.pending = "pick"
         self.deadline = monotonic() + 30
         try:
-            self.source.pick()
+            self.request = request = object()
+            self.check_request(request)
+            self.source.pick(request)
+            self.check_request(request)
         except Exception:
             self.refuse()
             return
@@ -106,11 +114,15 @@ class OcrPanel(QObject):
             return
         self.pending = "capture"
         self.language = language
-        self.deadline = monotonic() + 3
+        self.deadline = min(self.deadline, monotonic() + 3)
+        self.request = request = object()
         try:
+            self.check_request(request)
             if self.source.current(self.target) != self.target:
                 raise ValueError
-            self.source.capture_once(self.target)
+            self.check_request(request)
+            self.source.capture_once(self.target, request)
+            self.check_request(request)
         except Exception:
             self.refuse()
             return
@@ -125,13 +137,19 @@ class OcrPanel(QObject):
 
     def poll_window(self):
         if not self.pending:
+            if self.target and monotonic() >= self.deadline:
+                self.refuse()
             return
         try:
-            if monotonic() >= self.deadline:
-                raise TimeoutError
-            result = self.source.poll()
-            if result is None:
+            request = self.request
+            self.check_request(request)
+            reply = self.source.poll()
+            self.check_request(request)
+            if reply is None:
                 return
+            token, result = reply
+            if token is not request:
+                raise ValueError
             self.timer.stop()
             if self.pending == "pick":
                 if not isinstance(result, Target):
@@ -139,18 +157,24 @@ class OcrPanel(QObject):
                 result.label()
                 self.target = result
                 self.deadline = monotonic() + 30
-                self.pending = None
+                self.pending = self.request = None
+                self.timer.start()
                 self.message = "Проверьте окно перед разовым захватом."
                 self.changed.emit()
                 return
             if not isinstance(result, Frame) or self.source.current(self.target) != self.target:
                 raise ValueError
+            self.check_request(request)
             raster = result.raster(self.target)
-            self.source.cancel()
+            self.check_request(request)
+            self.pending = self.target = None
+            if not self.release_source():
+                raise ValueError
+            self.check_request(request)
         except Exception:
             self.refuse()
             return
-        self.pending = self.target = None
+        self.pending = self.target = self.request = None
         self.launch(None, self.language, raster)
 
     @Property(str, notify=changed)
@@ -177,15 +201,24 @@ class OcrPanel(QObject):
         self.job.start()
         self.changed.emit()
 
+    def release_source(self):
+        source, self.source = self.source, None
+        try:
+            if source.cancel() is True:
+                self.source = source
+                return True
+        except Exception:
+            pass
+        return False
+
     @Slot()
     def clear(self):
         self.timer.stop()
+        self.request = None
         if self.pending or self.target:
             self.pending = self.target = None
-            try:
-                self.source.cancel()
-            except Exception:
-                self.source = None
+            if self.source is not None:
+                self.release_source()
         if self.job:
             self.cancelled = True
             self.job.requestInterruption()
@@ -212,5 +245,6 @@ class OcrPanel(QObject):
 
     def shutdown(self):
         self.clear()
+        self.source = None
         if self.job:
             self.job.wait()

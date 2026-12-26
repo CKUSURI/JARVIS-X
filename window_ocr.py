@@ -17,7 +17,8 @@ class Target:
 
     def label(self):
         if (any(type(n) is not int or n <= 0 for n in (self.hwnd, self.pid, self.process_start))
-                or not self.token or not self.title.strip() or len(self.title) > 256
+                or type(self.token) is not str or not 1 <= len(self.token) <= 256
+                or type(self.title) is not str or len(self.title) > 256 or not self.title.strip()
                 or any(unicodedata.category(c)[0] in "CZ" and c != " " for c in self.title)):
             raise ValueError
         return f"PID {self.pid} · HWND {self.hwnd:#x}\n{self.title}"
@@ -46,8 +47,9 @@ class WindowSource(Protocol):
     selected window is permitted. cancel must discard outstanding results.
     """
 
-    def pick(self) -> None: ...
+    def pick(self, request: object) -> None: ...
     def current(self, target: Target) -> Target | None: ...
-    def capture_once(self, target: Target) -> None: ...
-    def poll(self) -> Target | Frame | None: ...  # None while pending, raise on refusal
-    def cancel(self) -> None: ...
+    def capture_once(self, target: Target, request: object) -> None: ...
+    # Bind the opaque request object when starting work, never at poll time.
+    def poll(self) -> tuple[object, Target | Frame] | None: ...
+    def cancel(self) -> bool: ...  # True only once outstanding work is discarded

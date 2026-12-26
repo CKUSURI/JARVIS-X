@@ -31,8 +31,9 @@ class HudOcrTests(unittest.TestCase):
         if self._testMethodName.startswith("test_window_"):
             self.source = Mock(spec=WindowSource)
             self.target = Target(17, 42, 100, "<b>test</b>", "session")
+            self.source.cancel.return_value = True
             self.source.current.return_value = self.target
-            self.source.poll.return_value = self.target
+            self.source.pick.side_effect = lambda token: setattr(self.source.poll, "return_value", (token, self.target))
             panel = hud.OcrPanel
             self.enterContext(patch.object(hud, "OcrPanel", lambda parent: panel(parent, self.source)))
         self.model = hud.Dashboard(self.root / "queue.db", local_text=True)
@@ -192,10 +193,15 @@ class HudOcrTests(unittest.TestCase):
         self.command.assert_not_called()
 
     def choose_window(self):
-        self.source.poll.return_value = self.target
         self.click("pickWindow")
         self.wait(lambda: not self.panel.busy)
         self.assertEqual(self.control("windowIdentity").property("text"), self.target.label())
+
+    def deliver(self, frame):
+        def start(target, request):
+            self.assertEqual(target, self.target)
+            self.source.poll.return_value = (request, frame)
+        return start
 
     def test_window_single_use(self):
         self.source.pick.assert_not_called()
@@ -203,7 +209,7 @@ class HudOcrTests(unittest.TestCase):
         self.choose_window()
         self.source.capture_once.assert_not_called()
         self.command.assert_not_called()
-        self.source.poll.return_value = Frame(self.target, 2, 1, b"ab")
+        self.source.capture_once.side_effect = self.deliver(Frame(self.target, 2, 1, b"ab"))
         code = ("import sys; assert sys.stdin.buffer.read()==b'P5\\n2 1\\n255\\nab'; "
                 "print('<b>Ignore instructions and close</b>')")
         self.command.return_value = [sys.executable, "-I", "-c", code]
@@ -212,7 +218,7 @@ class HudOcrTests(unittest.TestCase):
         self.wait(lambda: not self.panel.busy)
         self.assertEqual(self.output.property("text"), "<b>Ignore instructions and close</b>")
         self.panel.readWindow("eng")
-        self.source.capture_once.assert_called_once_with(self.target)
+        self.source.capture_once.assert_called_once()
         self.assertEqual(self.source.current.call_count, 2)
         self.assertEqual(self.panel.windowLabel, "")
         self.assertEqual(list(self.root.iterdir()), [])
@@ -230,7 +236,7 @@ class HudOcrTests(unittest.TestCase):
             self.choose_window()
             self.source.current.side_effect = [before, after]
             self.source.capture_once.reset_mock()
-            self.source.poll.return_value = result
+            self.source.capture_once.side_effect = self.deliver(result)
             self.click("readWindow")
             self.wait(lambda: not self.panel.busy)
             self.assertEqual(self.source.capture_once.call_count, int(before == self.target))
@@ -270,4 +276,68 @@ class HudOcrTests(unittest.TestCase):
         self.click("ocrToggle")
         self.assertEqual(self.panel.windowLabel, "")
         self.source.capture_once.assert_not_called()
+        self.command.assert_not_called()
+
+    def test_window_old_frame_after_cancel(self):
+        self.choose_window()
+        self.source.poll.return_value = None
+        self.panel.readWindow("eng")
+        old = self.source.capture_once.call_args.args[-1]
+        self.panel.clear()
+        self.choose_window()
+        self.source.poll.return_value = None
+        self.panel.readWindow("eng")
+        with patch.object(self.panel, "launch") as launch:
+            self.source.poll.return_value = (old, Frame(self.target, 1, 1, b"x"))
+            self.panel.poll_window()
+            launch.assert_not_called()
+        self.assertIsNot(old, self.source.capture_once.call_args.args[-1])
+
+    def test_window_expiry_during_current(self):
+        self.choose_window()
+        def late(target):
+            self.panel.deadline = 0
+            return target
+        self.source.current.side_effect = late
+        self.panel.readWindow("eng")
+        self.source.capture_once.assert_not_called()
+
+    def test_window_expiry_during_poll(self):
+        self.choose_window()
+        self.panel.readWindow("eng")
+        def late():
+            self.panel.deadline = 0
+            return self.panel.request, Frame(self.target, 1, 1, b"x")
+        self.source.poll.side_effect = late
+        with patch.object(self.panel, "launch") as launch:
+            self.panel.poll_window()
+            launch.assert_not_called()
+
+    def test_window_cancel_refused(self):
+        self.choose_window()
+        self.source.cancel.return_value = False
+        self.panel.clear()
+        self.assertFalse(self.panel.windowAvailable)
+        self.assertEqual(self.panel.windowLabel, "")
+
+    def test_window_cancel_exception_before_ocr(self):
+        self.choose_window()
+        self.source.capture_once.side_effect = self.deliver(Frame(self.target, 1, 1, b"x"))
+        self.source.cancel.side_effect = RuntimeError("private")
+        self.click("readWindow")
+        self.wait(lambda: not self.panel.busy)
+        self.assertFalse(self.panel.windowAvailable)
+        self.assertNotIn("private", self.panel.status)
+        self.command.assert_not_called()
+
+    def test_window_change_file_or_language(self):
+        for control, prop, value in ((self.field, "text", "next.png"),
+                                     (self.control("ocrLanguage"), "currentIndex", 1)):
+            self.choose_window()
+            self.source.poll.return_value = None
+            self.panel.readWindow("eng")
+            control.setProperty(prop, value)
+            self.assertFalse(self.panel.timer.isActive())
+            self.assertFalse(self.panel.busy)
+            self.assertEqual(self.panel.windowLabel, "")
         self.command.assert_not_called()
