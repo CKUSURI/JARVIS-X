@@ -168,8 +168,8 @@ bool Selection::once(std::shared_ptr<const Ticket> confirmation) noexcept {
 }
 } // namespace lab
 
-// Only executable entry point. Never creates a Selection or a device.
-int main() {
+// Worker self-test. Never creates a Selection or a device.
+int frameSelfTest() {
     using namespace lab;
     Ticket a, b;
     if (a.consume(&b) || !a.consume(&a) || a.consume(&a)) return 1;
