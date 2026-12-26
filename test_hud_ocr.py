@@ -341,3 +341,37 @@ class HudOcrTests(unittest.TestCase):
             self.assertFalse(self.panel.busy)
             self.assertEqual(self.panel.windowLabel, "")
         self.command.assert_not_called()
+
+    def test_window_wgc_prototype(self):
+        from types import SimpleNamespace
+        from wgc_prototype import Bridge, WgcPrototype, WindowState
+
+        bridge = Mock(spec=Bridge)
+        bridge.is_supported.return_value = bridge.cancel.return_value = True
+        bridge.inspect.return_value = WindowState(self.target, True, False, False, True)
+        bridge.pick.side_effect = lambda token: setattr(bridge.selection, "return_value", (token, self.target))
+        size = SimpleNamespace(width=1, height=1)
+        bridge.create_for_window.return_value.size = size
+        pool = bridge.create_free_threaded.return_value
+        frame = pool.try_get_next_frame.return_value
+        frame.content_size = size
+        bridge.create_for_window.return_value.remove_closed.return_value = None
+        frame.close.return_value = pool.create_capture_session.return_value.close.return_value = None
+        pool.close.return_value = None
+        def create(*args, request):
+            frame.request = request
+            return pool
+        bridge.create_free_threaded.side_effect = create
+        bridge.packed_bgra.return_value = bytes([255] * 4)
+        self.panel.source = WgcPrototype(bridge, "test-device", 87)
+        self.choose_window()
+        bridge.create_free_threaded.assert_not_called()
+        code = ("import sys; assert sys.stdin.buffer.read()==b'P5\\n1 1\\n255\\n\\xff'; "
+                "print('<b>test</b>')")
+        self.command.return_value = [sys.executable, "-I", "-c", code]
+        self.click("readWindow")
+        self.wait(lambda: not self.panel.busy)
+        self.assertEqual(self.output.property("text"), "<b>test</b>")
+        pool.create_capture_session.return_value.close.assert_called_once()
+        pool.close.assert_called_once()
+        self.assertEqual(list(self.root.iterdir()), [])
