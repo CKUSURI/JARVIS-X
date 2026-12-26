@@ -1,6 +1,7 @@
 """One bounded Russian voice turn for CLI and HUD."""
 import argparse
 from array import array
+from contextlib import ExitStack
 import base64
 import hashlib
 from io import BytesIO
@@ -93,6 +94,10 @@ def input_key(devices, apis, index):
     inputs = [d for d in devices if d["max_input_channels"]]
     visible = [d for d in inputs if "WASAPI" in apis[d["hostapi"]]["name"]] or inputs
     matches = [d for d in visible if d["name"].strip().casefold() == name]
+    # These aliases route to a changing system default, not a fixed input.
+    if name in {"автоматически", "default", "primary sound capture driver",
+                "microsoft sound mapper - input"}:
+        return None
     if not name or not api or matches != [device]:
         return None
     fields = [index, device["name"], api, device["max_input_channels"], device["default_samplerate"]]
@@ -127,7 +132,18 @@ def read_pcm(sd, index, seconds, on_level=None, gate=None, *, expected=None):
                 packets.put((bytes(data), status.input_overflow))
 
             options["callback"] = receive
-    with sd.RawInputStream(device=index, samplerate=rate, channels=1, dtype="int16", **options) as stream:
+    opened = sd.RawInputStream(device=index, samplerate=rate, channels=1, dtype="int16", **options)
+    with ExitStack() as stack:
+        # RawInputStream opens inactive. __exit__ won't run if __enter__ fails.
+        try:
+            if expected is not None:
+                if opened.device != index:
+                    raise ValueError("Индекс микрофона изменился. Выберите вход заново.")
+                verify_input(sd, index, expected)
+            stream = stack.enter_context(opened)
+        except Exception:
+            opened.close()
+            raise
         rate = round(stream.samplerate)
         pending = bytearray()
         block_bytes = 2 * (rate // 10)

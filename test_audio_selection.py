@@ -102,7 +102,7 @@ class InputTests(unittest.TestCase):
         stream = Mock()
         stream.samplerate = 48000
         stream.read.return_value = (bytes(9600), False)
-        self.sd.RawInputStream.return_value = MagicMock()
+        self.sd.RawInputStream.return_value = MagicMock(device=0)
         self.sd.RawInputStream.return_value.__enter__.return_value = stream
         with patch.object(sys, "argv", argv), patch.object(audio_diagnostics, "emit"):
             self.assertEqual(audio_diagnostics.main(), 0)
@@ -141,3 +141,40 @@ class InputTests(unittest.TestCase):
         self.assertFalse(self.model.resume_timer.isActive())
         self.model.toggleMicrophone()
         self.assertTrue(self.model.listeningSession)
+
+    def test_default_mapper_is_not_a_fixed_input(self):
+        for alias in ("Microsoft Sound Mapper - Input", "Primary Sound Capture Driver", "Автоматически"):
+            self.scan(alias)
+            self.model.selectInput(1)
+            self.model.testMicrophone()
+            self.model.voice.start.assert_not_called()
+
+    def test_change_between_check_and_stream_start(self):
+        self.scan("Desk")
+        self.model.selectInput(1)
+        self.model.testMicrophone()
+        argv = self.model.voice.start.call_args.args[1][3:]
+        stream = MagicMock()
+        stream.device = 0
+
+        def open_stream(**kwargs):
+            self.sd.query_devices.side_effect = lambda: []
+            return stream
+
+        self.sd.RawInputStream.side_effect = open_stream
+        with patch.object(sys, "argv", argv), patch.object(audio_diagnostics, "emit"):
+            self.assertEqual(audio_diagnostics.main(), 1)
+        stream.__enter__.assert_not_called()
+        stream.close.assert_called_once()
+
+    def test_start_failure_closes_inactive_stream(self):
+        self.scan("Desk")
+        self.model.selectInput(1)
+        self.model.testMicrophone()
+        argv = self.model.voice.start.call_args.args[1][3:]
+        stream = MagicMock(device=0)
+        stream.__enter__.side_effect = OSError("unplugged")
+        self.sd.RawInputStream.return_value = stream
+        with patch.object(sys, "argv", argv), patch.object(audio_diagnostics, "emit"):
+            self.assertEqual(audio_diagnostics.main(), 1)
+        stream.close.assert_called_once()
