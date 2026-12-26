@@ -39,9 +39,10 @@ class MetadataTests(unittest.TestCase):
     def test_sdk_negative_inputs(self):
         root = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as out:
-            subprocess.run(["cmd.exe", "/d", "/c", "native\\build.cmd"],
+            subprocess.run(["cmd.exe", "/d", "/c", "native\\build.cmd", "lab-test"],
                            cwd=root, check=True, timeout=120,
                            env={**os.environ, "WGC_BUILD_DIR": out})
+            subprocess.run([str(Path(out) / "wgc_one.exe")], check=True, timeout=3)
             exe = Path(out) / "wgc_metadata.exe"
             for args in (["0", "1", "1"], ["1", "4294967296", "1"],
                          ["1", "1", "18446744073709551616"]):
