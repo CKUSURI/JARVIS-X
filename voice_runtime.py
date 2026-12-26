@@ -18,6 +18,7 @@ import time
 from uuid import uuid4
 import wave
 
+import eleven_tts
 from assistant import LocalModelUnavailable, default_primary, respond
 from voice_activity import SpeechGate, rms
 
@@ -346,7 +347,7 @@ def context_from_stdin():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--wav", type=Path)
     source.add_argument("--microphone", action="store_true")
@@ -369,12 +370,24 @@ def main():
     parser.add_argument("--barge-in", action="store_true")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--volume", type=float, default=1.0)
+    parser.add_argument("--elevenlabs-send-answer", action="store_true", help=eleven_tts.WARNING)
+    parser.add_argument("--eleven-voice")
+    parser.add_argument("--eleven-model")
     args = parser.parse_args()
+    if args.elevenlabs_send_answer:
+        if args.stt_only or args.voice_commands or args.speed != 1 or not (args.play or args.output):
+            parser.error("ElevenLabs требует --play или --output и обычную скорость в режиме ответа.")
+        emit("tts_warning", message=eleven_tts.WARNING)
+        args.omit_transcript = True
+    elif args.eleven_voice or args.eleven_model:
+        parser.error("Для облачной озвучки требуется --elevenlabs-send-answer. " + eleven_tts.WARNING)
     if args.voice_commands and (not args.wav or not args.local or args.play):
         parser.error("--voice-commands требует --wav и --local и работает без воспроизведения.")
     result = None
     diagnostics = {}
     try:
+        if args.elevenlabs_send_answer:
+            eleven_tts.validate(args.eleven_voice, args.eleven_model)
         if not 0.75 <= args.speed <= 1.35 or not 0 <= args.volume <= 1:
             raise ValueError("Некорректная скорость или громкость.")
         if args.barge_in and not (args.g733 and args.microphone and args.play):
@@ -450,7 +463,10 @@ def main():
              timer_seconds=result.get("timer_seconds"))
         started = time.perf_counter()
         try:
-            wav = synthesize(result["answer"], args.speed)
+            if args.elevenlabs_send_answer:
+                wav = eleven_tts.synthesize(result["answer"], args.eleven_voice, args.eleven_model)
+            else:
+                wav = synthesize(result["answer"], args.speed)
             with wave.open(BytesIO(wav), "rb") as source:
                 rate, frames = source.getframerate(), source.getnframes()
                 if source.getnchannels() != 1 or source.getsampwidth() != 2 or not frames:
@@ -458,6 +474,10 @@ def main():
                 pcm = source.readframes(frames)
                 if len(pcm) != frames * 2:
                     raise ValueError("Piper вернула неполный голосовой сигнал.")
+        except eleven_tts.Unavailable as error:
+            diagnostics["playback"] = "failed"
+            emit("speech_unavailable", message=str(error))
+            return SPEECH_UNAVAILABLE_EXIT
         except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError):
             if not (args.microphone and args.play):
                 raise
