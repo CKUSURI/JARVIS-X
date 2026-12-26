@@ -73,3 +73,21 @@ class PiperVoice:
             result = self.probe(JARVIS_PIPER_MODEL=value)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
+
+    def test_linked_root_and_linked_espeak_rejected(self):
+        self.package("piper_tts")
+        for directory in (self.home, self.home / "site" / "piper_tts" / "espeak-ng-data"):
+            with self.subTest(directory=directory.name):
+                moved = directory.rename(directory.with_name(directory.name + "-outside"))
+                try:
+                    directory.symlink_to(moved, target_is_directory=True)
+                except OSError:
+                    moved.rename(directory)
+                    self.skipTest("Directory symlinks unavailable")
+                try:
+                    result = self.probe()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(result.stdout)
+                finally:
+                    directory.unlink()
+                    moved.rename(directory)
