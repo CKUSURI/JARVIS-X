@@ -1,5 +1,7 @@
 """Explicit local notes. No access to dialogue turns, tools or model providers."""
 import argparse
+import http.client
+import note_embeddings as emb
 from collections import Counter
 from contextlib import closing
 import json
@@ -60,6 +62,7 @@ def connect():
         if (after is None or not os.path.samestat(folder, current)
                 or (before is not None and not os.path.samestat(before, after))):
             raise ValueError
+        db.execute("PRAGMA foreign_keys=ON")
         return db
     except (OSError, ValueError):
         db.close()
@@ -101,6 +104,88 @@ def search(query):
         return [dict(row) for row in rows]
 
 
+def snapshot(db):
+    generation = db.execute("PRAGMA data_version").fetchone()[0]
+    rows = db.execute("SELECT id, body FROM explicit_notes ORDER BY rowid LIMIT ?",
+                      (emb.LIMIT + 1,)).fetchall()
+    if not 1 <= len(rows) <= emb.LIMIT:
+        raise ValueError
+    return generation, [(key, checked(body, 1000)) for key, body in rows]
+
+
+def reindex():
+    if not DATABASE.exists():
+        raise ValueError
+    with closing(connect()) as db, db:
+        generation, rows = snapshot(db)
+        version = emb.signature()
+        # A note may have been forgotten while Ollama listed its models.
+        if snapshot(db) != (generation, rows):
+            raise ValueError
+        vectors = emb.encode([body for _, body in rows], version)
+        # Never hold a SQLite write lock during inference.
+        db.execute("BEGIN IMMEDIATE")
+        if snapshot(db) != (generation, rows):
+            raise ValueError
+        db.execute("""CREATE TABLE IF NOT EXISTS note_vectors (
+                   note_id TEXT PRIMARY KEY REFERENCES explicit_notes(id) ON DELETE CASCADE,
+                   version TEXT NOT NULL, vector TEXT NOT NULL, checksum TEXT NOT NULL)""")
+        db.execute("DELETE FROM note_vectors")
+        for (key, body), vector in zip(rows, vectors, strict=True):
+            data = json.dumps(vector)
+            db.execute("INSERT INTO note_vectors VALUES (?,?,?,?)",
+                       (key, version, data, emb.checksum(version, key, body, data)))
+        return len(rows)
+
+
+def ranked(db, query):
+    generation, rows = snapshot(db)
+    cached = db.execute("""SELECT note_id,version,vector,checksum FROM note_vectors
+                           WHERE typeof(version)='text' AND length(CAST(version AS BLOB)) <= 128
+                           AND typeof(checksum)='text' AND length(CAST(checksum AS BLOB))=64
+                           AND typeof(vector)='text' AND length(CAST(vector AS BLOB)) <= 32768 LIMIT ?""",
+                        (emb.LIMIT + 1,)).fetchall()
+    if len(cached) != len(rows):
+        raise ValueError
+    bodies = dict(rows)
+    version = cached[0][1]
+    vectors = {}
+    for key, tag, data, checksum in cached:
+        if (tag != version or key not in bodies or not isinstance(data, str)
+                or emb.checksum(tag, key, bodies[key], data) != checksum):
+            raise ValueError
+        vectors[key] = emb.unit(json.loads(data))
+    if version != emb.signature() or db.execute("PRAGMA data_version").fetchone()[0] != generation:
+        raise ValueError
+    target, = emb.encode([query], version)
+    db.row_factory = sqlite3.Row
+    hits = []
+    for row in db.execute("SELECT id,source,body AS untrusted_text,created FROM explicit_notes LIMIT ?",
+                          (emb.LIMIT + 1,)):
+        vector = vectors.get(row["id"])
+        if vector is None:
+            raise ValueError
+        score = math.sumprod(vector, target)
+        if score > 0:
+            hits.append(dict(row, score=score))
+    if db.execute("PRAGMA data_version").fetchone()[0] != generation:
+        raise ValueError
+    return sorted(hits, key=lambda r: (-r["score"], r["id"]))[:10]
+
+
+def semantic(query):
+    query = checked(query, 200)
+    if not terms(query):
+        raise ValueError
+    if DATABASE.exists():
+        try:
+            with closing(connect()) as db:
+                return {"mode": "semantic", "matches": ranked(db, query)}
+        except (OSError, sqlite3.Error, ValueError, OverflowError, RecursionError, http.client.HTTPException):
+            pass
+    return {"mode": "words", "matches": search(query)}
+
+
 def forget(note_id):
     if not re.fullmatch("[0-9a-f]{32}", note_id):
         raise ValueError
@@ -117,14 +202,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("add", help="Read one note from stdin").add_argument("--source", required=True)
-    commands.add_parser("find", help="Read one query from stdin")
+    commands.add_parser("find", help="Read one query from stdin").add_argument(
+        "--semantic", action="store_true", help="Send query to local Ollama if indexed")
+    commands.add_parser("reindex", help="Send all explicit notes to local Ollama and replace index")
     commands.add_parser("forget").add_argument("id")
     args = parser.parse_args()
     try:
         if args.command == "add":
             result = {"id": add(sys.stdin.readline(1002).rstrip("\r\n"), args.source)}
         elif args.command == "find":
-            result = {"matches": search(sys.stdin.readline(202).rstrip("\r\n"))}
+            query = sys.stdin.readline(202).rstrip("\r\n")
+            result = semantic(query) if args.semantic else {"matches": search(query)}
+        elif args.command == "reindex":
+            try:
+                result = {"indexed": reindex()}
+            except (OSError, sqlite3.Error, ValueError, OverflowError, RecursionError, http.client.HTTPException):
+                parser.exit(1, "Index unchanged. Check local model, notes and storage.\n")
         else:
             result = {"deleted": forget(args.id)}
     except ValueError:
