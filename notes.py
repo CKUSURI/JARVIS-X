@@ -54,6 +54,15 @@ def storage_identity():
     return folder, info
 
 
+def require_same_storage(identity):
+    # data_version only covers the open SQLite file, not a replacement at its path.
+    folder, original = identity
+    current, file = storage_identity()
+    if (original is None or file is None or not os.path.samestat(folder, current)
+            or not os.path.samestat(original, file)):
+        raise ValueError
+
+
 def connect():
     folder, before = storage_identity()
     db = sqlite3.connect(DATABASE)
@@ -116,14 +125,17 @@ def snapshot(db):
 def reindex():
     if not DATABASE.exists():
         raise ValueError
+    identity = storage_identity()
     with closing(connect()) as db, db:
         generation, rows = snapshot(db)
         version = emb.signature()
         # A note may have been forgotten while Ollama listed its models.
         if snapshot(db) != (generation, rows):
             raise ValueError
+        require_same_storage(identity)
         vectors = emb.encode([body for _, body in rows], version)
         # Never hold a SQLite write lock during inference.
+        require_same_storage(identity)
         db.execute("BEGIN IMMEDIATE")
         if snapshot(db) != (generation, rows):
             raise ValueError
@@ -135,10 +147,11 @@ def reindex():
             data = json.dumps(vector)
             db.execute("INSERT INTO note_vectors VALUES (?,?,?,?)",
                        (key, version, data, emb.checksum(version, key, body, data)))
+        require_same_storage(identity)
         return len(rows)
 
 
-def ranked(db, query):
+def ranked(db, query, identity):
     generation, rows = snapshot(db)
     cached = db.execute("""SELECT note_id,version,vector,checksum FROM note_vectors
                            WHERE typeof(version)='text' AND length(CAST(version AS BLOB)) <= 128
@@ -157,6 +170,7 @@ def ranked(db, query):
         vectors[key] = emb.unit(json.loads(data))
     if version != emb.signature() or db.execute("PRAGMA data_version").fetchone()[0] != generation:
         raise ValueError
+    require_same_storage(identity)
     target, = emb.encode([query], version)
     db.row_factory = sqlite3.Row
     hits = []
@@ -179,8 +193,11 @@ def semantic(query):
         raise ValueError
     if DATABASE.exists():
         try:
+            identity = storage_identity()
             with closing(connect()) as db:
-                return {"mode": "semantic", "matches": ranked(db, query)}
+                matches = ranked(db, query, identity)
+            require_same_storage(identity)
+            return {"mode": "semantic", "matches": matches}
         except (OSError, sqlite3.Error, ValueError, OverflowError, RecursionError, http.client.HTTPException):
             pass
     return {"mode": "words", "matches": search(query)}
