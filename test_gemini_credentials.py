@@ -11,6 +11,19 @@ import gemini_credentials as credentials
 
 
 class GeminiApprovalTests(unittest.TestCase):
+    def test_out_of_range_confirmation_timestamp_does_not_grant_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            folder = credentials.private(state)
+            folder.mkdir()
+            profile = {"id": "b" * 32, "model": credentials.MODEL, "free_confirmed_at": 10 ** 400}
+            (folder / "gemini.dpapi.json").write_text(json.dumps(profile), encoding="utf-8")
+            self.assertIsNone(credentials.profile_status(state)[0])
+        with patch.object(credentials.time, "time", return_value=100000.0):
+            for age, expected in ((-1, 0), (0, 86400), (86399, 1), (86400, 0)):
+                remaining = credentials.seconds_left({"free_confirmed_at": 100000 - age})
+                self.assertEqual(remaining, expected)
+
     def test_hud_starts_locally_with_missing_latest_review_and_recovers(self):
         from hud import Dashboard
 
