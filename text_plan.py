@@ -179,6 +179,31 @@ def cancel_plan(text, progress=None):
             "unconfirmed_steps": uncertain}
 
 
+def verified_transfer_prefix(db, plan):
+    """Only committed transfers followed by untouched queued steps can resume."""
+    rows = db.execute(
+        "SELECT number,command,action,status FROM steps WHERE plan=? ORDER BY number", (plan,),
+    ).fetchall()
+    if not 2 <= len(rows) <= 5 or rows[-1][3] != "queued":
+        return False
+    queued = False
+    for expected, (number, command, action, status) in enumerate(rows, 1):
+        if number != expected or not command or command == "[текст скрыт]":
+            return False
+        evidence = db.execute(
+            "SELECT source,destination,sha256,device,inode FROM copy_checkpoints WHERE plan=? AND number=?",
+            (plan, number),
+        ).fetchone()
+        if status == "queued":
+            if number == 1 or evidence:
+                return False
+            queued = True
+        elif (queued or status != "ok" or action not in TRANSFER_ACTIONS or not evidence
+              or not transfer_matches_checkpoint(command, action, evidence)):
+            return False
+    return True
+
+
 def recover_plan(text):
     match = re.fullmatch(r"восстанови (?:последний план|план (\d{1,9}))[.!?]?", text.strip(), re.IGNORECASE)
     if not match:
@@ -200,12 +225,13 @@ def recover_plan(text):
                 running = db.execute(
                     "SELECT number,command,action FROM steps WHERE plan=? AND status='running'", (plan,),
                 ).fetchall()
-                verified = False
+                has_checkpoints = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='copy_checkpoints'"
+                ).fetchone()
+                verified = (state == "running" and not running and has_checkpoints
+                            and verified_transfer_prefix(db, plan))
                 if len(running) == 1 and running[0][2] in TRANSFER_ACTIONS:
                     number, command, action = running[0]
-                    has_checkpoints = db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='copy_checkpoints'"
-                    ).fetchone()
                     evidence = db.execute(
                         "SELECT source,destination,sha256,device,inode FROM copy_checkpoints WHERE plan=? AND number=?",
                         (plan, number),
@@ -218,8 +244,9 @@ def recover_plan(text):
                     return {**result, "status": "needs_review",
                             "answer": f"Итог плана № {plan} неоднозначен. Проверьте файлы и решите, какой шаг выполнить дальше."}
                 with db:
-                    db.execute("UPDATE steps SET status='ok',detail=? WHERE plan=? AND number=?",
-                               ("Файловая операция подтверждена по идентификатору и SHA-256.", plan, number))
+                    if running:
+                        db.execute("UPDATE steps SET status='ok',detail=? WHERE plan=? AND number=?",
+                                   ("Файловая операция подтверждена по идентификатору и SHA-256.", plan, number))
                     db.execute("UPDATE plans SET status='awaiting_next' WHERE id=?", (plan,))
             remaining = db.execute("SELECT number,command FROM steps WHERE plan=? AND status='queued' ORDER BY number",
                                    (plan,)).fetchall()
