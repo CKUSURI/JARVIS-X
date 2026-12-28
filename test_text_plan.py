@@ -241,3 +241,47 @@ class PlanTests(unittest.TestCase):
         self.assertIn("Итог не подтверждён", history["answer"])
         self.assertTrue((self.root / "first.txt").is_file())
         self.assertFalse((self.root / "second.txt").exists())
+
+    def interrupt_between_transfers(self):
+        (self.root / "source.txt").write_bytes(b"checkpoint")
+
+        def interrupt(event):
+            if event["step"] == 1 and event["status"] == "ok":
+                raise InterruptedError
+
+        with patch("assistant.ollama_reply", side_effect=AssertionError), self.assertRaises(InterruptedError):
+            respond('Скопируй файл "Документы/source.txt" в "Документы/copy.txt" и '
+                    'скопируй файл "Документы/copy.txt" в "Документы/next.txt"',
+                    text_control=True, progress=interrupt)
+        self.assertEqual(inspect_plan("Покажи последний план")["step_statuses"], ["ok", "queued"])
+
+    def test_recover_between_committed_transfer_and_dependent_step(self):
+        self.interrupt_between_transfers()
+        self.assertEqual(resume_plan("Продолжи план 1")["status"], "blocked")
+        with patch("assistant.ollama_reply", side_effect=AssertionError), patch("text_plan.route", wraps=route) as calls:
+            restored = respond("Восстанови план 1", text_control=True)
+            self.assertEqual(restored["status"], "awaiting_next")
+            calls.assert_not_called()
+            self.assertFalse((self.root / "next.txt").exists())
+            self.assertEqual(respond("Продолжи план 1", text_control=True)["status"], "ok")
+            self.assertEqual(resume_plan("Продолжи план 1")["status"], "blocked")
+            executed = [c.args[0] for c in calls.call_args_list if not c.kwargs.get("preview")]
+            self.assertEqual(executed, [restored["next_step"]])
+        self.assertEqual((self.root / "next.txt").read_bytes(), b"checkpoint")
+
+    def test_changed_transfer_between_steps_still_requires_review(self):
+        self.interrupt_between_transfers()
+        (self.root / "copy.txt").write_bytes(b"changed")
+        self.assertEqual(recover_plan("Восстанови план 1")["status"], "needs_review")
+        self.assertEqual(resume_plan("Продолжи план 1")["status"], "blocked")
+        self.assertFalse((self.root / "next.txt").exists())
+
+    def test_checkpoint_on_queued_step_prevents_replay(self):
+        self.interrupt_between_transfers()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("""INSERT INTO copy_checkpoints
+                          SELECT plan,2,source,destination,sha256,device,inode
+                          FROM copy_checkpoints WHERE plan=1 AND number=1""")
+        self.assertEqual(recover_plan("Восстанови план 1")["status"], "needs_review")
+        self.assertEqual(resume_plan("Продолжи план 1")["status"], "blocked")
+        self.assertFalse((self.root / "next.txt").exists())
