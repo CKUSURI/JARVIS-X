@@ -12,6 +12,7 @@ from app_tools import APPS, windows_app
 from folder_tools import ADDRESS
 
 
+CONFIRM_SECONDS = 60
 DATABASE = Path(__file__).resolve().parent / "state" / "text-close.sqlite3"
 
 
@@ -54,17 +55,22 @@ def close_from_text(text, context):
                        session TEXT PRIMARY KEY, request TEXT, app TEXT, expires REAL,
                        pid INTEGER, hwnd INTEGER, started TEXT)""")
             if verb == "закрой":
-                db.execute("DELETE FROM close_requests WHERE session=? OR expires<=?", (session, time.time()))
+                # Windows monotonic time is shared by HUD workers. Reject legacy Unix deadlines.
+                now = time.monotonic()
+                db.execute("DELETE FROM close_requests WHERE session=? OR expires<=? OR expires>?",
+                           (session, now, now + CONFIRM_SECONDS))
                 prepared = windows_app("prepare_close", app)
                 if prepared["status"] != "ready":
                     return {**result, "status": "missing", "answer": "Не найдено однозначное окно для закрытия."}
                 db.execute("INSERT INTO close_requests VALUES (?,?,?,?,?,?,?)",
-                           (session, request, app, time.time() + 60, prepared["pid"], prepared["hwnd"], prepared["started"]))
+                           (session, request, app, time.monotonic() + CONFIRM_SECONDS,
+                            prepared["pid"], prepared["hwnd"], prepared["started"]))
                 return {**result, "status": "confirmation_required",
                         "answer": f"В течение минуты введите «Подтверждаю закрытие {name}»."}
             ticket = db.execute("""DELETE FROM close_requests WHERE session=? AND request=? AND app=?
                                    RETURNING expires,pid,hwnd,started""", (session, request, app)).fetchone()
-        if not ticket or ticket[0] <= time.time():
+        now = time.monotonic()
+        if not ticket or not isinstance(ticket[0], (int, float)) or not now < ticket[0] <= now + CONFIRM_SECONDS:
             return {**result, "status": "blocked", "answer": "Действующее подтверждение отсутствует. Снова запросите закрытие окна."}
         status = windows_app("close_app", app, dict(zip(("pid", "hwnd", "started"), ticket[1:])))["status"]
         return {**result, "status": status, "answer": {

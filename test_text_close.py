@@ -106,12 +106,31 @@ class TextCloseTests(unittest.TestCase):
                 execute.assert_called_with("close_app", "notepad", {"pid": 7, "hwnd": 10, "started": "123"})
                 self.assertEqual(execute.call_count, 2)
 
+    def test_clock_rollback_cannot_extend_close_confirmation(self):
+        send = partial(respond, text_control=True, close_context=CloseSession().context("Закрой Блокнот"))
+        prepared = {"status": "ready", "pid": 7, "hwnd": 10, "started": "123"}
+        with tempfile.TemporaryDirectory() as temp, patch("text_close.DATABASE", Path(temp) / "close.db"):
+            with patch("text_close.time") as clock, patch("text_close.windows_app", return_value=prepared) as execute:
+                clock.time.return_value = 1000
+                clock.monotonic.return_value = 100
+                self.assertEqual(send("Закрой Блокнот")["status"], "confirmation_required")
+                clock.time.return_value = 990
+                clock.monotonic.return_value = 160
+                self.assertEqual(send("Подтверждаю закрытие блокнот")["status"], "blocked")
+                # A deadline from an older worker using Unix time is outside this clock domain.
+                clock.monotonic.return_value = 1_700_000_000
+                self.assertEqual(send("Закрой Блокнот")["status"], "confirmation_required")
+                clock.monotonic.return_value = 161
+                self.assertEqual(send("Подтверждаю закрытие блокнот")["status"], "blocked")
+                self.assertEqual(execute.call_count, 2)
+
     def test_expired_confirmation_and_system_targets_are_rejected(self):
         send = partial(respond, text_control=True, close_context=CloseSession().context("Закрой Блокнот"))
         with tempfile.TemporaryDirectory() as temp, patch("text_close.DATABASE", Path(temp) / "close.db"):
             with patch("text_close.windows_app", return_value={"status": "ready", "pid": 7, "hwnd": 10,
                                                                "started": "123"}) as execute:
-                with patch("text_close.time.time", side_effect=[100, 100, 161]):
+                with patch("text_close.time") as clock:
+                    clock.monotonic.side_effect = [100, 100, 161]
                     send("Закрой Блокнот")
                     self.assertEqual(send("Подтверждаю закрытие блокнот")["status"], "blocked")
                 self.assertEqual(send("Закрой PowerShell")["status"], "blocked")
