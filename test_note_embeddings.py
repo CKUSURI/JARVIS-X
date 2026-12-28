@@ -1,5 +1,7 @@
 from contextlib import closing
+import io
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import subprocess
 import sys
@@ -147,6 +149,60 @@ class IndexTests(unittest.TestCase):
             db.execute("UPDATE note_vectors SET version=?", (b"broken",))
         self.fallback()
         self.http.assert_not_called()
+
+    def replace_storage(self):
+        original = notes.DATABASE
+        replacement = original.with_name("replacement.db")
+        with patch.object(notes, "DATABASE", replacement):
+            self.current = notes.add("поезд новый", "current")
+        if os.name == "nt":
+            # Windows may deny renaming an open database. Simulate a path switch.
+            notes.DATABASE = replacement
+        else:
+            replacement.replace(original)
+
+    def test_cli_switch_during_embedding_drops_old_hits(self):
+        notes.reindex()
+
+        def switch(path, payload):
+            if payload:
+                self.replace_storage()
+            return self.reply(path, payload)
+
+        self.http.side_effect = switch
+        with patch.object(sys, "argv", ["notes.py", "find", "--semantic"]), patch.object(
+            sys, "stdin", io.StringIO("поезд\n")
+        ), patch.object(sys, "stdout", io.StringIO()) as output:
+            notes.main()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["mode"], "words")
+        self.assertEqual([hit["id"] for hit in result["matches"]], [self.current])
+        self.assertNotIn("private-source", output.getvalue())
+
+    def test_switch_during_search_preflight_skips_query(self):
+        notes.reindex()
+        self.sent.clear()
+
+        def switch(path, payload):
+            if path == "/api/tags" and not hasattr(self, "current"):
+                self.replace_storage()
+            return self.reply(path, payload)
+
+        self.http.side_effect = switch
+        self.fallback()
+        self.assertEqual(self.sent, [])
+
+    def test_switch_during_reindex_prevents_old_note_submission(self):
+        def switch(path, payload):
+            if path == "/api/tags" and not hasattr(self, "current"):
+                self.replace_storage()
+            return self.reply(path, payload)
+
+        self.http.side_effect = switch
+        with self.assertRaises(ValueError):
+            notes.reindex()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(notes.search("поезд")[0]["id"], self.current)
 
 
 class LoopbackTests(unittest.TestCase):
