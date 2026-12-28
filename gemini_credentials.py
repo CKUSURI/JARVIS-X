@@ -106,9 +106,10 @@ def read_profile(state):
 
 def seconds_left(profile):
     stamp = profile.get("free_confirmed_at")
-    if not isinstance(stamp, (int, float)) or not 0 <= time.time() - stamp <= MAX_CONFIRMATION_AGE:
+    now = time.time()
+    if not isinstance(stamp, (int, float)) or not now - MAX_CONFIRMATION_AGE < stamp <= now:
         return 0
-    return max(0, stamp + MAX_CONFIRMATION_AGE - time.time())
+    return MAX_CONFIRMATION_AGE - (now - stamp)
 
 
 def profile_status(state):
