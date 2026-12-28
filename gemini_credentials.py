@@ -134,7 +134,7 @@ def reviewed(state, profile):
             approved = db.execute(
                 "SELECT result FROM jobs WHERE kind='verify-gemini-free' AND status='done' ORDER BY id DESC LIMIT 1"
             ).fetchone()
-        if approved:
+        if approved and isinstance(approved[0], str):
             evidence = json.loads(approved[0])
             if (evidence.get("profile_id") == profile["id"] and evidence.get("accepted") is True
                     and evidence.get("model") == MODEL and evidence.get("probe_requests") == 1):

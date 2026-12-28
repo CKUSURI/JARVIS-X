@@ -11,6 +11,32 @@ import gemini_credentials as credentials
 
 
 class GeminiApprovalTests(unittest.TestCase):
+    def test_hud_starts_locally_with_missing_latest_review_and_recovers(self):
+        from hud import Dashboard
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            folder = credentials.private(state)
+            folder.mkdir()
+            profile = {"id": "b" * 32, "model": credentials.MODEL, "protected": "unchanged",
+                       "free_confirmed_at": credentials.time.time()}
+            (folder / "gemini.dpapi.json").write_text(json.dumps(profile), encoding="utf-8")
+            database = state / "queue.sqlite3"
+            proof = json.dumps({"profile_id": profile["id"], "accepted": True,
+                                "model": credentials.MODEL, "probe_requests": 1})
+            insert = "INSERT INTO jobs(kind,status,result) VALUES ('verify-gemini-free','done',?)"
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("CREATE TABLE jobs(id INTEGER PRIMARY KEY,kind TEXT,status TEXT,result TEXT)")
+                db.executemany(insert, [(proof,), (None,)])
+                db.commit()
+                dashboard = Dashboard(database, local_text=True)
+                self.assertEqual(dashboard.primaryProvider, "Ollama")
+                self.assertIsNone(credentials.approved_profile(state))
+                db.execute(insert, (proof,))
+                db.commit()
+                dashboard.refresh()
+                self.assertEqual(dashboard.primaryProvider, "Gemini")
+
     def test_expired_reviewed_profile_can_be_renewed_without_key_or_network(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
