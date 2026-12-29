@@ -210,6 +210,11 @@ def capture(index=None, use_vad=False, keep_recording=False, seconds=5, *, expec
 
 def transcribe(source, already_gated=False, *, jarvis_hint=False, diagnostics=None, gigaam=None):
     if gigaam is not None:
+        from gigaam_probe import validate_wav
+        try:
+            validate_wav(source)
+        except ValueError:
+            raise ValueError("Нужен полный WAV, моно PCM16, 8–192 кГц.") from None
         try:
             probe = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "gigaam_probe.py"), str(gigaam)],

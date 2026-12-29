@@ -6,12 +6,24 @@ import sys
 import wave
 
 
-def recognize(source, directory):
+def validate_wav(source):
     if not source or len(source) > 6 * 1024 * 1024:
         raise ValueError
-    with wave.open(BytesIO(source)) as wav:
-        if not 0 < wav.getnframes() <= 30 * wav.getframerate():
-            raise ValueError
+    try:
+        with wave.open(BytesIO(source)) as wav:
+            frames = wav.getnframes()
+            if (wav.getnchannels() != 1 or wav.getsampwidth() != 2
+                    or not 8000 <= wav.getframerate() <= 192000
+                    or not frames or len(wav.readframes(frames)) != frames * 2):
+                raise ValueError
+            return frames / wav.getframerate()
+    except (wave.Error, EOFError) as error:
+        raise ValueError from error
+
+
+def recognize(source, directory):
+    if validate_wav(source) > 30:
+        raise ValueError
     if not directory.is_absolute() or directory.drive.startswith("\\\\"):
         raise ValueError
     files = [directory / name for name in ("encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")]

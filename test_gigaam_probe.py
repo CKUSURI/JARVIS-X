@@ -10,6 +10,12 @@ import voice_runtime as voice
 
 
 class GigaAMTests(unittest.TestCase):
+    def test_truncated_wav_never_reaches_either_engine(self):
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout=b'"partial"')) as run:
+            with self.assertRaises(ValueError):
+                voice.transcribe(voice.silent_wav()[:-100], gigaam="model")
+            run.assert_not_called()
+
     def test_local_model_contract(self):
         engine = Mock()
         build = engine.OfflineRecognizer.from_transducer
@@ -23,6 +29,8 @@ class GigaAMTests(unittest.TestCase):
                 (root / name).touch()
             with self.assertRaises(ValueError):
                 gigaam_probe.recognize(voice.silent_wav(31), root)
+            with self.assertRaises(ValueError):
+                gigaam_probe.recognize(voice.silent_wav()[:-100], root)
             build.assert_not_called()
             self.assertEqual(gigaam_probe.recognize(voice.silent_wav(), root), "Ответ")
             self.assertEqual(build.call_args.kwargs["feature_dim"], 64)
