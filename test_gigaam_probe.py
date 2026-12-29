@@ -51,6 +51,25 @@ class GigaAMTests(unittest.TestCase):
                 self.assertIn("gigaam_probe.py", run.call_args.args[0][2])
                 respond.assert_not_called()
 
+    def test_wav_cli_retries_cpu_after_missing_gigaam_and_invalid_gpu_reply(self):
+        settings = {"JARVIS_WHISPER_PYTHON": "python", "JARVIS_WHISPER_MODEL": "cpu-model",
+                    "JARVIS_WHISPER_GPU_MODEL": "gpu-model"}
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "test.wav"
+            data = voice.silent_wav()
+            wav.write_bytes(data)
+            argv = ["voice_runtime.py", "--wav", str(wav), "--stt-only", "--gigaam", tmp]
+            for invalid in (b'null', b'{"text":null}', b'[]'):
+                replies = [Mock(returncode=1), Mock(returncode=0, stdout=invalid),
+                           Mock(returncode=0, stdout=b'{"text":"ok"}')]
+                with self.subTest(invalid=invalid), patch.dict(voice.os.environ, settings), \
+                        patch.object(voice.sys, "argv", argv), patch.object(voice, "emit") as emit, \
+                        patch.object(subprocess, "run", side_effect=replies) as run:
+                    self.assertEqual(voice.main(), 0)
+                    self.assertEqual(emit.call_args.kwargs["question"], "ok")
+                    self.assertEqual(run.call_args.args[0][-1], "cpu")
+                    self.assertEqual(run.call_args.kwargs["input"], data)
+
     def test_whisper_fallback(self):
         env = {"JARVIS_WHISPER_MODEL": "local", "JARVIS_WHISPER_PYTHON": "python"}
         for failure in (subprocess.TimeoutExpired("probe", 15), Mock(returncode=1),
