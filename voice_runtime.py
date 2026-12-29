@@ -208,7 +208,27 @@ def capture(index=None, use_vad=False, keep_recording=False, seconds=5, *, expec
     return wav
 
 
-def transcribe(source, already_gated=False, *, jarvis_hint=False, diagnostics=None):
+def transcribe(source, already_gated=False, *, jarvis_hint=False, diagnostics=None, gigaam=None):
+    if gigaam is not None:
+        from gigaam_probe import validate_wav
+        try:
+            validate_wav(source)
+        except ValueError:
+            raise ValueError("Нужен полный WAV, моно PCM16, 8–192 кГц.") from None
+        try:
+            probe = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "gigaam_probe.py"), str(gigaam)],
+                input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=15, cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            value = json.loads(probe.stdout) if not probe.returncode else None
+            if isinstance(value, str) and value.strip() and len(value) <= 4096:
+                emit("stt_backend", device="cpu", model="gigaam-v4")
+                return value.strip()
+        except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
+            pass
+        emit("stt_fallback", message="GigaAM не дал результата. Пробую локальный Whisper.")
+
     python = os.environ.get("JARVIS_WHISPER_PYTHON")
     model = os.environ.get("JARVIS_WHISPER_MODEL")
     if not python or not model:
@@ -361,6 +381,7 @@ def main():
     parser.add_argument("--local", action="store_true")
     parser.add_argument("--g733", action="store_true", help="Требовать вход и выход Logitech G733")
     parser.add_argument("--vad", action="store_true")
+    parser.add_argument("--gigaam", type=Path, help="Локальный каталог GigaAM v4 для --wav --stt-only")
     parser.add_argument("--stt-only", action="store_true")
     parser.add_argument("--jarvis-hint", action="store_true")
     parser.add_argument("--keep-recording", action="store_true")
@@ -372,6 +393,8 @@ def main():
     parser.add_argument("--qwen-local", action="store_true",
                         help="Локальный Qwen3-TTS с собственным или разрешённым образцом")
     args = parser.parse_args()
+    if args.gigaam is not None and (not args.wav or not args.stt_only or args.voice_commands):
+        parser.error("--gigaam доступен только для --wav --stt-only без команд.")
     if args.qwen_local and (args.speed != 1 or args.stt_only or args.voice_commands):
         parser.error("--qwen-local требует обычную скорость и режим ответа.")
     if args.voice_commands and (not args.wav or not args.local or args.play):
@@ -416,7 +439,7 @@ def main():
         started = time.perf_counter()
         capture_end = started
         text = transcribe(data, already_gated=args.microphone and args.vad, jarvis_hint=args.microphone or args.jarvis_hint,
-                          diagnostics=diagnostics if args.microphone and args.play else None)
+                          diagnostics=diagnostics if args.microphone and args.play else None, gigaam=args.gigaam)
         route_text = "[текст скрыт]" if args.omit_transcript else text
         emit("latency", phase="stt", ms=round((time.perf_counter() - started) * 1000))
         if args.stt_only:
