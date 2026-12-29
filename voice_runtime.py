@@ -244,6 +244,8 @@ def transcribe(source, already_gated=False, *, jarvis_hint=False, diagnostics=No
         if result.returncode:
             raise RuntimeError("Whisper subprocess failed.")
         decoded = json.loads(result.stdout)
+        if not isinstance(decoded, dict) or not isinstance(decoded.get("text"), str):
+            raise ValueError("Invalid Whisper response.")
         if "frames" in decoded and "sample_rate" in decoded:
             emit("whisper_input", frames=decoded["frames"], sample_rate=decoded["sample_rate"])
         return decoded["text"].strip()
