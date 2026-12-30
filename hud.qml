@@ -467,13 +467,13 @@ ApplicationWindow {
                                     HudButton {
                                         objectName: "hintNotepad"
                                         text: "Блокнот"
-                                        enabled: dashboard.hints.ready
+                                        enabled: dashboard.hints.ready === true
                                         onClicked: dashboard.hints.check("блокнот")
                                     }
                                     HudButton {
                                         objectName: "hintCalculator"
                                         text: "Калькулятор"
-                                        enabled: dashboard.hints.ready
+                                        enabled: dashboard.hints.ready === true
                                         onClicked: dashboard.hints.check("калькулятор")
                                     }
                                 }

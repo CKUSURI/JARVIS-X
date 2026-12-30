@@ -115,7 +115,14 @@ class HudOcrTests(unittest.TestCase):
         return name
 
     def test_mcp_default_disabled(self):
-        self.assertFalse(self.control("hintNotepad").property("enabled"))
+        self.window.setProperty("expanded", True)
+        self.app.processEvents()
+        self.assertFalse(self.model.hints.ready)
+        for name in ("hintNotepad", "hintCalculator"):
+            self.assertFalse(self.control(name).property("enabled"))
+        with patch("hud_mcp.window_hint") as adapter:
+            self.model.hints.check("блокнот")
+            adapter.assert_not_called()
         self.assertIn("недоступен", self.control("hintStatus").property("text"))
 
     def test_mcp_connected_cancel_suppresses_repeat_and_result(self):
