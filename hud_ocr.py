@@ -18,6 +18,14 @@ class OcrJob(QThread):
 
     def run(self):
         try:
+            if self.language is None:
+                from omni_regions import prepare_png
+
+                width, height, gray = prepare_png(self.name, allow_analysis=True)
+                self.result = {"status": "prepared", "size": (
+                    f"PNG {width}×{height} → {gray.width()}×{gray.height()} пикс. "
+                    "Детектор OmniParser не подключён.")}
+                return
             command = image_probe.ocr_command(self.language)
             raster = image_probe.read_png(self.name) if self.raster is None else self.raster
             self.raster = None
@@ -185,6 +193,12 @@ class OcrPanel(QObject):
     def text(self):
         return self.output
 
+    @Slot(str)
+    def checkPng(self, name):
+        if name and not self.busy:
+            self.clear()
+            self.launch(name, None)
+
     @Slot(str, str)
     def start(self, name, language):
         if self.busy:
@@ -195,7 +209,7 @@ class OcrPanel(QObject):
     def launch(self, name, language, raster=None):
         self.cancelled = False
         self.output = ""
-        self.message = "Распознавание…"
+        self.message = "Проверка PNG…" if language is None else "Распознавание…"
         self.job = OcrJob(self, name, language, raster)
         self.job.finished.connect(self.finish)
         self.job.start()
@@ -233,6 +247,7 @@ class OcrPanel(QObject):
         if not self.cancelled:
             result = job.result
             self.message = {
+                "prepared": result.get("size", ""),
                 "invalid_input": "Проверьте имя, формат и размер PNG.",
                 "unavailable": "Проверьте Tesseract и выбранный языковой пакет.",
                 "timeout": "Время распознавания истекло.",
