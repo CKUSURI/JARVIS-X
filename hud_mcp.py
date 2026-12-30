@@ -13,6 +13,7 @@ class WindowHints(QObject):
     def __init__(self, parent, host=None):
         super().__init__(parent)
         self.host = host
+        self.timed_out = False
         self.pending = None
         self.message = ""
         self.timer = QTimer(self, interval=50)
@@ -24,6 +25,8 @@ class WindowHints(QObject):
 
     @Property(str, notify=changed)
     def status(self):
+        if self.timed_out:
+            return "Время ожидания истекло. Windows-MCP отключён."
         if not self.host or not self.host[0].is_running():
             return "Windows-MCP недоступен."
         return self.message or "Проверка не запускалась."
@@ -49,10 +52,10 @@ class WindowHints(QObject):
     def poll(self):
         if self.pending is None:
             return
-        if monotonic() >= self.deadline:
-            self.shutdown()
-            return
         if not self.pending.done():
+            if monotonic() >= self.deadline:
+                self.timed_out = True
+                self.shutdown()
             return
         self.timer.stop()
         future, self.pending = self.pending, None

@@ -1,5 +1,6 @@
 """Exercise the real HUD controls with synthetic PNGs and an offline OCR stand-in."""
 import asyncio
+from concurrent.futures import Future
 import threading
 import os
 from pathlib import Path
@@ -124,6 +125,46 @@ class HudOcrTests(unittest.TestCase):
             self.model.hints.check("блокнот")
             adapter.assert_not_called()
         self.assertIn("недоступен", self.control("hintStatus").property("text"))
+
+    def start_timed_hint(self):
+        self.window.setProperty("expanded", True)
+        self.app.processEvents()
+        clock = self.enterContext(patch("hud_mcp.monotonic", return_value=10))
+        future = Future()
+        # Replace scheduling, closing the unscheduled coroutine without running it.
+        def submit(task, loop):
+            task.close()
+            return future
+
+        self.enterContext(patch("hud_mcp.asyncio.run_coroutine_threadsafe", side_effect=submit))
+        self.click("hintNotepad")
+        self.assertIs(self.model.hints.pending, future)
+        return clock, future
+
+    def test_mcp_connected_completed_before_late_poll(self):
+        clock, future = self.start_timed_hint()
+        future.set_result("possible_match")
+        clock.return_value = 14
+        self.model.hints.poll()
+        self.assertIn("возможно", self.control("hintStatus").property("text"))
+        self.assertTrue(self.model.hints.ready)
+
+    def test_mcp_connected_outer_timeout_disables_without_retry(self):
+        clock, future = self.start_timed_hint()
+        hints = self.model.hints
+        clock.return_value = 12.99
+        hints.poll()
+        self.assertFalse(future.done())
+        clock.return_value = 13
+        hints.poll()
+        self.assertTrue(future.cancelled())
+        self.assertFalse(hints.timer.isActive())
+        self.assertFalse(hints.ready)
+        hints.reset()
+        with patch("hud_mcp.window_hint") as adapter:
+            hints.check("блокнот")
+            adapter.assert_not_called()
+        self.assertIn("Время ожидания истекло", self.control("hintStatus").property("text"))
 
     def test_mcp_connected_cancel_suppresses_repeat_and_result(self):
         started = threading.Event()
