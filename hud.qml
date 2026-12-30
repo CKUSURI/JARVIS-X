@@ -456,6 +456,35 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 visible: !hudWindow.showRoutes && !hudWindow.showSystem
                                 spacing: 10
+                                onVisibleChanged: if (!visible && dashboard) dashboard.hints.reset()
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: "Windows-MCP · Нажатие разрешает один опрос заголовков видимых окон. Только подсказка."
+                                    color: "#abc5d6"
+                                }
+                                RowLayout {
+                                    HudButton {
+                                        objectName: "hintNotepad"
+                                        text: "Блокнот"
+                                        enabled: dashboard.hints.ready === true
+                                        onClicked: dashboard.hints.check("блокнот")
+                                    }
+                                    HudButton {
+                                        objectName: "hintCalculator"
+                                        text: "Калькулятор"
+                                        enabled: dashboard.hints.ready === true
+                                        onClicked: dashboard.hints.check("калькулятор")
+                                    }
+                                }
+                                Label {
+                                    objectName: "hintStatus"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    text: dashboard.hints.status
+                                    color: "#abc5d6"
+                                }
                                 CheckBox {
                                     objectName: "animationSetting"
                                     text: "Анимация ядра"
