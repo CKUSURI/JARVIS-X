@@ -1,11 +1,13 @@
 """Exercise the real HUD controls with synthetic PNGs and an offline OCR stand-in."""
+import asyncio
+import threading
 import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
@@ -36,7 +38,20 @@ class HudOcrTests(unittest.TestCase):
             self.source.pick.side_effect = lambda token: setattr(self.source.poll, "return_value", (token, self.target))
             panel = hud.OcrPanel
             self.enterContext(patch.object(hud, "OcrPanel", lambda parent: panel(parent, self.source)))
-        self.model = hud.Dashboard(self.root / "queue.db", local_text=True)
+        host = None
+        if self._testMethodName.startswith("test_mcp_connected"):
+            loop = asyncio.new_event_loop()
+            started = threading.Event()
+            loop.call_soon(started.set)
+            worker = threading.Thread(target=loop.run_forever)
+            worker.start()
+            self.addCleanup(loop.close)
+            self.addCleanup(worker.join, 3)
+            self.addCleanup(loop.call_soon_threadsafe, loop.stop)
+            self.assertTrue(started.wait(2))
+            self.session = AsyncMock()
+            host = loop, self.session
+        self.model = hud.Dashboard(self.root / "queue.db", local_text=True, mcp_host=host)
         self.metrics = hud.SystemMetrics(self.model)
         self.engine = QQmlApplicationEngine()
         self.engine.rootContext().setContextProperty("dashboard", self.model)
@@ -98,6 +113,55 @@ class HudOcrTests(unittest.TestCase):
         self.field.setProperty("text", name)
         self.assertEqual(self.output.property("text"), "")
         return name
+
+    def test_mcp_default_disabled(self):
+        self.assertFalse(self.control("hintNotepad").property("enabled"))
+        self.assertIn("недоступен", self.control("hintStatus").property("text"))
+
+    def test_mcp_connected_cancel_suppresses_repeat_and_result(self):
+        started = threading.Event()
+        stopped = threading.Event()
+
+        async def pending(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                stopped.set()
+
+        self.window.setProperty("expanded", True)
+        self.app.processEvents()
+        self.session.call_tool.side_effect = pending
+        self.click("hintNotepad")
+        self.wait(started.is_set)
+        self.model.hints.check("калькулятор")
+        self.window.setProperty("expanded", False)
+        self.wait(stopped.is_set)
+        self.session.call_tool.assert_awaited_once()
+        self.assertIn("не запускалась", self.model.hints.status)
+
+    def test_mcp_connected_explicit_and_redacted(self):
+        self.window.setProperty("expanded", True)
+        self.app.processEvents()
+        status = self.control("hintStatus")
+        item = Mock(type="text", text="WaitFor condition 'window_exists' satisfied after "
+                    "0.02s and 1 attempt(s): window '<b>private</b> — Блокнот' is open.")
+        self.session.call_tool.return_value = Mock(isError=False, content=[item])
+        self.model.hints.check("PowerShell")
+        self.session.call_tool.assert_not_called()
+        self.click("hintNotepad")
+        self.wait(lambda: self.model.hints.ready)
+        self.assertIn("возможно", status.property("text"))
+        self.assertNotIn("private", status.property("text"))
+        self.session.call_tool.assert_awaited_once()
+        self.session.call_tool.side_effect = TimeoutError("private")
+        self.click("hintCalculator")
+        self.wait(lambda: self.model.hints.ready)
+        self.assertIn("неопределён", status.property("text"))
+        self.assertNotIn("private", status.property("text"))
+        self.window.setProperty("expanded", False)
+        self.app.processEvents()
+        self.assertNotIn("Калькулятор", status.property("text"))
 
     def test_png_preflight_requires_click_and_never_runs_ocr_or_detector(self):
         with patch("omni_regions.proposals") as detector, patch(

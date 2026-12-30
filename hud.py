@@ -15,6 +15,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
 from PySide6.QtQuickControls2 import QQuickStyle
 from system_metrics import SystemMetrics
 from hud_ocr import OcrPanel
+from hud_mcp import WindowHints
 from text_close import CloseSession, close_command
 from gemini_credentials import confirmation_status, renew_confirmation
 from hud_placement import intersection, place
@@ -132,10 +133,11 @@ class Dashboard(QObject):
     timerExpired = Signal()
     planChanged = Signal()
 
-    def __init__(self, database, local_text=False):
+    def __init__(self, database, local_text=False, *, mcp_host=None):
         super().__init__()
         self.database = database
         self._ocr = OcrPanel(self)
+        self._hints = WindowHints(self, mcp_host)
         self.close_session = CloseSession()
         self.local_text = local_text
         self.snapshot = ("Нет данных", 0, 0, "")
@@ -754,10 +756,15 @@ class Dashboard(QObject):
     def ocr(self):
         return self._ocr
 
+    @Property(QObject, constant=True)
+    def hints(self):
+        return self._hints
+
     def shutdown(self):
         self.closing = True
         self.scan_timeout.stop()
         self.stop_voice()
+        self._hints.shutdown()
         self._ocr.shutdown()
         for process in (self.voice, self.scan):
             if process.state() != QProcess.NotRunning:
