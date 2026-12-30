@@ -1,15 +1,14 @@
 """Experimental OmniParser v3 region proposals for one explicitly provided PNG."""
 import math
 
-import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 from image_probe import read_png
 
 
-def proposals(name, local_infer, *, allow_analysis=False):
-    """Trusted host supplies a CPU inference callable. No screen or input APIs."""
+def prepare_png(name, *, allow_analysis=False):
+    """Validate and resize one permitted PNG without loading the detector."""
     if allow_analysis is not True:
         raise PermissionError
     image = QImage.fromData(read_png(name), "PGM")
@@ -20,6 +19,18 @@ def proposals(name, local_infer, *, allow_analysis=False):
     w, h = max(1, round(width * scale)), max(1, round(height * scale))
     small = image.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     gray = small.convertToFormat(QImage.Format_Grayscale8)
+    if gray.isNull():
+        raise ValueError
+    return width, height, gray
+
+
+def proposals(name, local_infer, *, allow_analysis=False):
+    """Trusted host supplies a CPU inference callable. No screen or input APIs."""
+    width, height, gray = prepare_png(name, allow_analysis=allow_analysis)
+    import numpy as np
+
+    scale = 1280 / max(width, height)
+    w, h = gray.width(), gray.height()
     pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(h, gray.bytesPerLine())
     canvas = np.full((1, 3, 1280, 1280), 114, dtype=np.float32)
     canvas[:, :, :h, :w] = pixels[:, :w]

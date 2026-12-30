@@ -805,6 +805,12 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        HudButton {
+                            objectName: "checkPng"
+                            text: "Проверить PNG для OmniParser"
+                            enabled: !dashboard.ocr.busy && fileName.text.length > 0
+                            onClicked: dashboard.ocr.checkPng(fileName.text)
+                        }
                         Text {
                             objectName: "windowIdentity"
                             Layout.fillWidth: true

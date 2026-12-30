@@ -99,6 +99,24 @@ class HudOcrTests(unittest.TestCase):
         self.assertEqual(self.output.property("text"), "")
         return name
 
+    def test_png_preflight_requires_click_and_never_runs_ocr_or_detector(self):
+        with patch("omni_regions.proposals") as detector, patch(
+                "omni_regions.read_png", wraps=image_probe.read_png) as read:
+            name = self.select(0)
+            read.assert_not_called()
+            self.click("checkPng")
+            self.wait(lambda: not self.panel.busy)
+            read.assert_called_once_with(name)
+            self.assertIn("32×12 → 1280×480", self.panel.status)
+            self.assertIn("не подключён", self.panel.status)
+            self.field.setProperty("text", "../outside.png")
+            self.assertEqual(self.panel.status, "")
+            self.click("checkPng")
+            self.wait(lambda: not self.panel.busy)
+            self.assertIn("Проверьте имя", self.panel.status)
+            self.command.assert_not_called()
+            detector.assert_not_called()
+
     def run_once(self):
         self.click("ocrRun")
         self.wait(lambda: not self.panel.busy)
