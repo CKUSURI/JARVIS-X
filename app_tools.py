@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 import os
 
+import native_launch
 from folder_tools import ADDRESS
 
 
@@ -23,6 +24,8 @@ APPS = {
 
 
 def windows_app(operation, target, ticket=None):
+    if operation == "launch_app" and target in native_launch.APPS:
+        return {"status": native_launch.request(target)}
     payload = base64.b64encode(json.dumps({"operation": operation, "target": target, "ticket": ticket},
                                          ensure_ascii=False).encode()).decode("ascii")
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -81,6 +84,15 @@ def supervise_app(text, *, preview=False):
         answer = "Найдено в меню «Пуск»: " + ", ".join(names) if names else "В меню «Пуск» ничего не найдено."
     elif operation == "launch_app":
         name = result.get("name", target)
+        if key in native_launch.APPS:
+            return {**action, "status": status, "answer": {
+                "ok": f"Видимое окно приложения «{name}» найдено.",
+                "already_running": f"Окно приложения «{name}» уже открыто.",
+                "started": "Процесс запущен, но появление окна не подтверждено.",
+                "denied": "Windows отказала в запуске приложения.",
+                "missing": "Системное приложение не найдено.",
+                "timeout": "Время ожидания истекло. Проверьте окно перед повтором.",
+            }.get(status, "Windows не подтвердила запуск приложения.")}
         answer = {
             "ok": f"Windows подтвердила запуск {name}.",
             "already_running": f"Приложение {name} уже запущено.",
